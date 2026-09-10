@@ -295,7 +295,7 @@ chmod 600 config/key.pem
 
 ```bash
 cp config/key.pem config/cert.pem ~/.config/xr_teleoperate/
-
+mkdir -p ~/.config/xr_teleoperate
 chmod 600 ~/.config/xr_teleoperate/key.pem
 ```
 
@@ -320,6 +320,35 @@ conda activate teleimager
 python tools/generate_h2_camera_config.py --list
 ```
 
+- 如果相机被占用
+```bash
+# 列出设备
+lsusb
+Bus 004 Device 003: ID 2bc5:0800 Orbbec 3D Technology International, Inc Orbbec Gemini 335
+Bus 004 Device 002: ID 2bc5:0800 Orbbec 3D Technology International, Inc Orbbec Gemini 335
+
+# 列出编号
+for d in /sys/bus/usb/devices/*; do
+  [ "$(cat "$d/idVendor" 2>/dev/null)" = "2bc5" ] || continue
+  [ "$(cat "$d/idProduct" 2>/dev/null)" = "0800" ] || continue
+  echo "设备=$d devnum=$(cat "$d/devnum") serial=$(cat "$d/serial" 2>/dev/null)"
+  find "$d" -type d -name video4linux -print
+done
+
+# 输出设备列表
+设备=/sys/bus/usb/devices/4-1 devnum=2 serial=CP0X663000FH
+设备=/sys/bus/usb/devices/4-2 devnum=3 serial=CP0X663000B7
+
+# 重新枚举 4-1
+echo -n '4-1' | sudo tee /sys/bus/usb/drivers/usb/unbind
+sleep 2
+echo -n '4-1' | sudo tee /sys/bus/usb/drivers/usb/bind
+
+# 再次检查相机
+v4l2-ctl --list-devices
+python tools/generate_h2_camera_config.py --list
+```
+
 生成配置草稿：
 
 ```bash
@@ -339,19 +368,12 @@ python tools/generate_h2_camera_config.py \
 
 ```bash
 python tools/generate_h2_camera_config.py \
-  --head-serial CP0T263000BE \
-  --torso-serial CPCBC530002E\
-  --left-serial CP0F463000HS \
-  --right-serial CP06563000E6 \
+  --head-serial CP0X663000B7 \
+  --torso-serial CP0X663000FH\
   --depth head torso \
-  --head-color-size 1920x1080 \
-  --torso-color-size 640x480 \
-  --left-color-size 640x480 \
-  --right-color-size 1920x1080 \
-  --head-depth-size 1280x800 \
-  --torso-depth-size 640x480 \
-  --color-size 640x480 \
-  --depth-size 640x480 \
+  --depth-size 1280x800 \
+  --color-size 1920x1080 \
+  --allow-missing \
   -o /tmp/cam_config_server.yaml
 ```
 `--depth` 后可填写一个或多个位置；选中的 RGB-D 流默认启用 ZMQ，`--depth none` 不生成 RGB-D 配置。
@@ -1101,3 +1123,21 @@ sudo systemctl restart xr-teleop-web.service
 ### OSS 或转换记录很多后变慢
 
 任务日志已经按 `logs/tasks/<task_name>/<date>/` 分目录存放。页面运行态记录会保留必要索引，不应再扫描整个日志目录。若手工归档旧任务，只移动 `logs/tasks/<task_name>/` 下的历史日期目录即可。
+
+
+## 视频录制
+```bash
+# 后端启动
+cd /home/robot/eai-teleop-studio
+nohup /home/robot/miniconda3/envs/teleop/bin/python3 \
+  tools/promo_video_recorder.py \
+  --host 0.0.0.0 --port 18100 \
+  > logs/app/promo-video-recorder.log 2>&1 < /dev/null &
+  
+# 停止
+pkill -f 'tools/promo_video_recorder.py'
+
+
+# 访问
+http://192.168.7.107:18100/?v=2
+```

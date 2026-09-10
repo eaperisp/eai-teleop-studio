@@ -6,6 +6,7 @@ Typical workflow on the camera host:
     python tools/generate_h2_camera_config.py --list
 
     python tools/generate_h2_camera_config.py \
+      --roles head torso \
       --head-serial CP0T263000BE \
       --torso-serial CPCBC530002E \
       --left-serial CP0F463000HS \
@@ -396,6 +397,17 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--torso-serial", help="Serial number for torso_camera.")
     parser.add_argument("--left-serial", help="Serial number for left_wrist_camera.")
     parser.add_argument("--right-serial", help="Serial number for right_wrist_camera.")
+    parser.add_argument(
+        "--roles",
+        nargs="+",
+        choices=("head", "torso", "left", "right", "all"),
+        default=["all"],
+        metavar="ROLE",
+        help=(
+            "Camera roles to generate: head, torso, left, right, or all. "
+            "Multiple roles are supported, for example: --roles head torso. Default: all."
+        ),
+    )
 
     parser.add_argument("--color-size", type=parse_size, default=(640, 480), help="RGB size WIDTHxHEIGHT. Default: 640x480.")
     parser.add_argument("--head-color-size", type=parse_size, help="Override RGB size for head_camera.")
@@ -437,6 +449,21 @@ def required_serials(args: argparse.Namespace) -> dict[str, str | None]:
     }
 
 
+def selected_camera_names(value: str | list[str] | tuple[str, ...]) -> tuple[str, ...]:
+    values = {value} if isinstance(value, str) else set(value)
+    if "all" in values:
+        if len(values) > 1:
+            raise SystemExit("--roles all cannot be combined with other camera roles.")
+        return CAMERA_ORDER
+    role_names = {
+        "head": "head_camera",
+        "torso": "torso_camera",
+        "left": "left_wrist_camera",
+        "right": "right_wrist_camera",
+    }
+    return tuple(camera_name for camera_name in CAMERA_ORDER if camera_name in {role_names[role] for role in values})
+
+
 def selected_depth_roles(value: str | list[str] | tuple[str, ...]) -> set[str]:
     values = {value} if isinstance(value, str) else set(value)
     if "none" in values and len(values) > 1:
@@ -453,8 +480,14 @@ def selected_depth_roles(value: str | list[str] | tuple[str, ...]) -> set[str]:
 
 
 def build_config(args: argparse.Namespace, nodes: list[VideoNode]) -> list[tuple[str, dict[str, object]]]:
-    serials = required_serials(args)
+    camera_names = selected_camera_names(getattr(args, "roles", ["all"]))
+    serials = {name: serial for name, serial in required_serials(args).items() if name in camera_names}
     depth_roles = selected_depth_roles(args.depth)
+    selected_labels = {CAMERA_LABELS[name] for name in camera_names}
+    unselected_depth_roles = depth_roles - selected_labels
+    if unselected_depth_roles:
+        roles = ", ".join(sorted(unselected_depth_roles))
+        raise SystemExit(f"Depth roles are not enabled by --roles: {roles}.")
     missing_roles = [name for name, serial in serials.items() if not serial]
     if missing_roles and not args.allow_missing:
         raise SystemExit(
@@ -476,7 +509,7 @@ def build_config(args: argparse.Namespace, nodes: list[VideoNode]) -> list[tuple
         "left_wrist_camera": getattr(args, "left_depth_size", None),
         "right_wrist_camera": getattr(args, "right_depth_size", None),
     }
-    for camera_name in CAMERA_ORDER:
+    for camera_name in camera_names:
         serial = serials[camera_name] or "UNKNOWN"
         color_size = color_size_overrides[camera_name] or args.color_size
         color_node = pick_node(
