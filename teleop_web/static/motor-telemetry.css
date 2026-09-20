@@ -1,0 +1,14 @@
+.motor-telemetry { min-width: 0; border-top: 1px solid #28607e; padding-top: 16px; }
+.motor-telemetry-head { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-bottom: 12px; }
+.motor-telemetry-head h2 { font-size: 16px; margin: 0; }
+.motor-telemetry-actions { display: flex; gap: 8px; margin-left: auto; }
+#motorTelemetryStatus { color: #f1c35b; font-size: 13px; }
+#motorTelemetryStatus[data-live="true"] { color: #36e3a0; }
+#motorTelemetryNotice { color: #f1c35b; font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
+#motorTelemetryNotice:not(:empty) { margin-bottom: 12px; }
+.motor-telemetry-charts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+.motor-telemetry figure { min-width: 0; margin: 0; }
+.motor-telemetry figcaption { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; min-height: 42px; font-size: 12px; }
+.motor-telemetry figcaption strong { font-size: 18px; font-variant-numeric: tabular-nums; }
+.motor-telemetry canvas { display: block; width: 100%; height: 180px; background: #071b25; border-radius: 4px; }
+@media (max-width: 1050px) { .motor-telemetry-charts { grid-template-columns: minmax(0, 1fr); } }

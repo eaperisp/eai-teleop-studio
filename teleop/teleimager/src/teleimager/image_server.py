@@ -31,6 +31,8 @@ from .image_client import TripleRingBuffer, ZMQ_PublisherManager, ZMQ_Responser
 # webrtc dependencies
 import asyncio
 import json
+import errno
+import traceback
 from aiohttp import web
 from aiortc import RTCPeerConnection, RTCSessionDescription, MediaStreamTrack
 from aiortc.rtcrtpsender import RTCRtpSender
@@ -180,25 +182,27 @@ CLIENT_JS = """
 var pc = null;
 
 function negotiate() {
-    pc.addTransceiver('video', { direction: 'recvonly' });
-    return pc.createOffer().then((offer) => {
-        return pc.setLocalDescription(offer);
+    const connection = pc;
+    connection.addTransceiver('video', { direction: 'recvonly' });
+    return connection.createOffer().then((offer) => {
+        return connection.setLocalDescription(offer);
     }).then(() => {
         return new Promise((resolve) => {
-            if (pc.iceGatheringState === 'complete') {
+            if (connection.iceGatheringState === 'complete') {
                 resolve();
             } else {
                 const checkState = () => {
-                    if (pc.iceGatheringState === 'complete') {
-                        pc.removeEventListener('icegatheringstatechange', checkState);
+                    if (connection.iceGatheringState === 'complete') {
+                        connection.removeEventListener('icegatheringstatechange', checkState);
                         resolve();
                     }
                 };
-                pc.addEventListener('icegatheringstatechange', checkState);
+                connection.addEventListener('icegatheringstatechange', checkState);
             }
         });
     }).then(() => {
-        var offer = pc.localDescription;
+        if (pc !== connection) throw new Error('Connection cancelled');
+        var offer = connection.localDescription;
         return fetch('/offer', {
             body: JSON.stringify({
                 sdp: offer.sdp,
@@ -209,12 +213,27 @@ function negotiate() {
             },
             method: 'POST'
         });
-    }).then((response) => {
-        return response.json();
+    }).then(async (response) => {
+        const body = await response.text();
+        let answer;
+        try { answer = JSON.parse(body); } catch (_) {
+            throw new Error('Video negotiation failed (HTTP ' + response.status + '): ' + body.slice(0, 200));
+        }
+        if (!response.ok) {
+            throw new Error(answer.error || ('Video negotiation failed (HTTP ' + response.status + ')'));
+        }
+        if (!answer || answer.type !== 'answer' || typeof answer.sdp !== 'string') {
+            throw new Error('Video server returned an invalid SDP answer');
+        }
+        return answer;
     }).then((answer) => {
-        return pc.setRemoteDescription(answer);
+        if (pc !== connection) throw new Error('Connection cancelled');
+        return connection.setRemoteDescription(answer);
     }).catch((e) => {
-        alert(e);
+        if (pc === connection) {
+            stop();
+            alert(e.message || String(e));
+        }
     });
 }
 
@@ -371,14 +390,40 @@ class WebRTC_PublisherThread(threading.Thread):
         )
 
     async def _offer(self, request: web.Request) -> web.Response:
-        params = await request.json()
-        offer = RTCSessionDescription(sdp=params["sdp"], type=params["type"])
+        headers = {"Access-Control-Allow-Origin": "*", "Cache-Control": "no-store"}
+        try:
+            params = await request.json()
+        except (ValueError, UnicodeDecodeError):
+            return web.json_response({"error": "Request body must be valid JSON"}, status=400, headers=headers)
+        if (not isinstance(params, dict) or params.get("type") != "offer"
+                or not isinstance(params.get("sdp"), str) or not params["sdp"].strip()):
+            return web.json_response({"error": "A non-empty SDP offer is required"}, status=400, headers=headers)
 
         pc = RTCPeerConnection()
         self._pcs.add(pc)
+        try:
+            return await asyncio.wait_for(self._create_answer(pc, params), timeout=30)
+        except asyncio.CancelledError:
+            await self._cleanup_pc(pc)
+            raise
+        except Exception as exc:
+            await self._cleanup_pc(pc)
+            logger_mp.error(f"[WebRTC] Offer failed on port {self._port}: {traceback.format_exc()}")
+            status = 500
+            message = "Video negotiation failed; check the camera service log"
+            if isinstance(exc, OSError) and exc.errno in (errno.ENODEV, errno.ENETUNREACH):
+                status = 503
+                message = ("WebRTC network interface / mDNS multicast is unavailable. "
+                           "Check the route to 224.0.0.251 on the camera server.")
+            elif isinstance(exc, asyncio.TimeoutError):
+                status = 504
+                message = "Video negotiation timed out; check the camera server network"
+            return web.json_response({"error": message}, status=status, headers=headers)
 
-        # CORE LOGIC: Use MediaRelay to subscribe
-        # This ensures encoding happens only once globally
+    async def _create_answer(self, pc, params) -> web.Response:
+        offer = RTCSessionDescription(sdp=params["sdp"], type=params["type"])
+
+        # Share the source frames between browser connections.
         if self._bgr_track and self._relay:
             try:
                 relayed_track = self._relay.subscribe(self._bgr_track)

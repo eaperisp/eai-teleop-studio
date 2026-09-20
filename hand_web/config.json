@@ -42,14 +42,14 @@
       }
     }
   },
-  "default_device": "inspire_dfx",
+  "default_device": "brainco_revo2",
   "devices": {
     "brainco_revo2": {
       "default_transport": "modbus",
       "modbus": {
-        "port": "",
-        "slave_id": 127,
-        "side": "right"
+        "port": "/dev/serial/by-id/usb-FTDI_Dual_RS232-HS-if01-port0",
+        "slave_id": 126,
+        "side": "left"
       },
       "dds": {
         "network_interface": "enp86s0",

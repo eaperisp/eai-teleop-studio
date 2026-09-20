@@ -2,6 +2,8 @@
 
 本项目用于 H2 数据采集、相机预览、数据转换、OSS 传输、训练命令生成、数据同步和拨闸 API 服务。推荐部署用户为 `robot`，默认部署根目录为 `/home/robot`。
 
+相机页面可访问但 Start 后出现 JSON 解析错误时，参见 [WebRTC / mDNS 排查与无网关网络配置](docs/webrtc_mdns_troubleshooting.md)。
+
 ## 基础目录
 
 项目目录：

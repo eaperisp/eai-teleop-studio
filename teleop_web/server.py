@@ -43,6 +43,7 @@ from teleop.robot_control.end_effectors import (
 )
 from teleop.utils.daily_file_logger import DailyFileLogger
 from teleop_web.training_prep import TrainingPrepError, TrainingPrepManager, training_data_root
+from teleop_web.motor_telemetry import MotorTelemetry
 from hand_web.core.models import ValidationError as HandValidationError
 from hand_web.core.pose_store import PoseStore
 from hand_web.core.service import HandControlService
@@ -1323,6 +1324,7 @@ class DamiaoMotorDebug:
         self._lock = threading.RLock()
         self._motion_stop = threading.Event()
         self._motion_thread: threading.Thread | None = None
+        self.telemetry = MotorTelemetry()
         self._load_config()
 
     def state(self) -> dict[str, Any]:
@@ -1336,6 +1338,7 @@ class DamiaoMotorDebug:
                 "last_frame": self.last_frame,
                 "last_feedback": self.last_feedback,
                 "last_rejected_feedback": self.last_rejected_feedback,
+                "telemetry": self.telemetry.snapshot(limit=0),
                 "motion": dict(self.motion),
                 "config": dict(self.config),
                 "config_file": str(self.config_file),
@@ -1345,6 +1348,7 @@ class DamiaoMotorDebug:
 
     def close(self) -> None:
         self._stop_motion(send_stop=False)
+        self.telemetry.close()
         with self._lock:
             if self._socket is not None:
                 try:
@@ -1380,6 +1384,7 @@ class DamiaoMotorDebug:
             self.connected = True
             self.last_error = ""
             self.last_action = "connect"
+            self.telemetry.start(parsed)
             self._touch()
             return self.state()
 
@@ -1418,6 +1423,8 @@ class DamiaoMotorDebug:
             self.last_action = action_name
             self.last_error = ""
             feedback_received = self._read_feedback(parsed)
+            if action_name == "zero":
+                self.telemetry.reset()
             if action_name == "enable" and not feedback_received:
                 self._disable_after_feedback_timeout(parsed)
                 raise ValidationError(self.last_error)
@@ -1509,8 +1516,12 @@ class DamiaoMotorDebug:
             self.last_error = f"电机配置文件读取失败：{exc}"
 
     def _set_config(self, config: dict[str, Any]) -> None:
+        telemetry_changed = any(self.config.get(key) != config.get(key)
+                                for key in ("can_device", "can_id", "pmax", "vmax", "tmax"))
         self.config = dict(config)
         self._save_config()
+        if telemetry_changed and self.connected:
+            self.telemetry.start(config)
 
     def _save_config(self, force: bool = False) -> None:
         if not force and self.config == self._saved_config and self.config_file.exists():
@@ -1757,6 +1768,11 @@ class DamiaoMotorDebug:
             can_id, dlc, data = struct.unpack(self.CAN_FRAME_FORMAT, raw[: self.CAN_FRAME_SIZE])
             payload = data[:dlc]
             received_at = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+            if can_id > 0x7FF or can_id == 0x7FF:
+                continue
+            if (len(payload) >= 4 and (payload[0] | payload[1] << 8) == int(config["can_id"])
+                    and payload[2] in (0x33, 0x55)):
+                continue
             if dlc < 8 or (payload[0] & 0x0F) != expected_motor_id:
                 self.last_rejected_feedback = {
                     "can_id": f"0x{can_id:X}",
@@ -5848,6 +5864,17 @@ class AppHandler(BaseHTTPRequestHandler):
             if path == "/api/state":
                 self._json(self.manager.state())
                 return
+            if path == "/api/motor/telemetry":
+                query = parse_qs(parsed.query)
+                try:
+                    after = int(query.get("after", ["0"])[0])
+                    limit = int(query.get("limit", ["600"])[0])
+                    if after < 0 or not 0 <= limit <= 2000:
+                        raise ValueError
+                except (ValueError, TypeError):
+                    raise ValidationError("after must be >= 0; limit must be between 0 and 2000")
+                self._json(self.manager.motor_debug.telemetry.snapshot(after, limit))
+                return
             if path == "/api/hand/poses":
                 query = parse_qs(parsed.query)
                 self._json(self.manager.hand_debug.list_poses((query.get("device_id") or [""])[0]))
@@ -5908,7 +5935,8 @@ class AppHandler(BaseHTTPRequestHandler):
                 self.wfile.write(body)
                 return
             filename = path.removeprefix("/")
-            if filename not in {"index.html", "app.js", "styles.css", "device.css"}:
+            if filename not in {"index.html", "app.js", "styles.css", "device.css",
+                                "motor-telemetry.js", "motor-telemetry.css"}:
                 self.send_error(HTTPStatus.NOT_FOUND)
                 return
             file_path = STATIC_ROOT / filename
@@ -6021,6 +6049,9 @@ class AppHandler(BaseHTTPRequestHandler):
                 result = {"motor_debug": self.manager.motor_debug.configure(payload.get("config"))}
             elif path == "/api/motor/control":
                 result = {"motor_debug": self.manager.motor_debug.control(payload.get("action"), payload.get("config"))}
+            elif path == "/api/motor/telemetry/reset":
+                self.manager.motor_debug.telemetry.reset()
+                result = self.manager.motor_debug.telemetry.snapshot(limit=0)
             elif path == "/api/hand/connect":
                 result = {"hand_debug": self.manager.hand_debug.connect(payload)}
             elif path == "/api/hand/disconnect":
@@ -6113,7 +6144,7 @@ class AppHandler(BaseHTTPRequestHandler):
 
     def _log_access(self, method: str, path: str, started: float, *, error: str | None = None) -> None:
         status = int(getattr(self, "_last_status", HTTPStatus.OK))
-        if method == "GET" and path == "/api/state" and status < 400 and not error:
+        if method == "GET" and path in ("/api/state", "/api/motor/telemetry") and status < 400 and not error:
             return
         duration_ms = round((time.perf_counter() - started) * 1000, 1)
         level = "error" if status >= 500 else "warning" if status >= 400 else "access"

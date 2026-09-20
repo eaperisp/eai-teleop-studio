@@ -162,7 +162,7 @@ class ValidationTests(unittest.TestCase):
             motor.channel = "can0"
             motor.connected = True
 
-            with patch.object(motor, "_ensure_can_device_up"):
+            with patch.object(motor, "_ensure_can_device_up"), patch.object(motor.telemetry, "start") as monitor_start:
                 with patch("teleop_web.server.socket.PF_CAN", 29, create=True):
                     with patch("teleop_web.server.socket.CAN_RAW", 1, create=True):
                         with patch("teleop_web.server.socket.socket", return_value=new_socket):
@@ -172,6 +172,7 @@ class ValidationTests(unittest.TestCase):
             new_socket.bind.assert_called_once_with(("can0",))
             self.assertIs(motor._socket, new_socket)
             self.assertTrue(state["connected"])
+            monitor_start.assert_called_once()
 
     def test_motor_feedback_ignores_local_echo_with_wrong_motor_id(self):
         with tempfile.TemporaryDirectory() as temp_dir:

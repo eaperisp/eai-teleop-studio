@@ -6,6 +6,7 @@
   <title>遥操数采平台</title>
   <link rel="stylesheet" href="/styles.css?v=20260903-debug-layout-3">
   <link rel="stylesheet" href="/device.css?v=20260713-device-clean">
+  <link rel="stylesheet" href="/motor-telemetry.css">
 </head>
 <body>
   <aside class="sidebar">
@@ -130,6 +131,21 @@
             <div id="motorGuidePanel" class="motor-guide-panel"></div>
           </section>
         </aside>
+        <section class="motor-debug-wide motor-telemetry" aria-label="电机实时数据">
+          <div class="motor-telemetry-head">
+            <h2>实时数据</h2><span id="motorTelemetryStatus" role="status">未连接</span>
+            <div class="motor-telemetry-actions">
+              <button id="motorTelemetryExport" type="button" class="action">导出 CSV</button>
+              <button id="motorTelemetryReset" type="button" class="action">重新计量</button>
+            </div>
+          </div>
+          <div id="motorTelemetryNotice" role="status"></div>
+          <div class="motor-telemetry-charts">
+            <figure><figcaption><span>实际扭矩 · Nm</span><strong id="motorTelemetryTorque">--</strong></figcaption><canvas id="motorTorqueChart" role="img" aria-label="实际扭矩时间曲线"></canvas></figure>
+            <figure><figcaption><span>实际速度 · rad/s</span><strong id="motorTelemetryVelocity">--</strong></figcaption><canvas id="motorVelocityChart" role="img" aria-label="实际速度时间曲线"></canvas></figure>
+            <figure><figcaption><span>累计转角 · °（速度积分）</span><strong id="motorTelemetryAngle">--</strong></figcaption><canvas id="motorAngleChart" role="img" aria-label="累计转角时间曲线"></canvas></figure>
+          </div>
+        </section>
         <section class="training-panel motor-debug-wide">
           <div class="training-panel-head"><div><h2>调试摘要</h2><p>显示本次页面将下发的 CAN 控制参数</p></div></div>
           <div class="command motor-command"><span>当前控制摘要</span><code id="motorCommandText">—</code><button class="copy-icon-btn" title="复制" aria-label="复制" data-action="copy-target" data-target="motorCommandText"><span></span></button></div>
@@ -428,5 +444,6 @@
 
   <script src="/hand-preview.js?v=20260831-integrated-preview-2" defer></script>
   <script src="/app.js?v=20260903-hand-panel-order" defer></script>
+  <script src="/motor-telemetry.js" defer></script>
 </body>
 </html>
