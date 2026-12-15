@@ -8,9 +8,18 @@ import time
 from urllib.request import HTTPSHandler, ProxyHandler, build_opener
 
 import zmq
+import cv2
+import numpy as np
 
 from .modes import ModeStore
 from .configuration import config_port, load_config, resolve_config
+
+
+def _jpeg_matches(data, shape):
+    if not data.startswith(b"\xff\xd8") or not data.endswith(b"\xff\xd9"):
+        return False
+    image = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+    return image is not None and image.shape[:2] == tuple(shape)
 
 
 def check_message(cfg, parts):
@@ -21,13 +30,13 @@ def check_message(cfg, parts):
         info = json.loads(parts[0])
         h, w = info["depth_shape"]
         return (info["data_format"] == "rgbd" and len(parts[2]) == h * w * 2
-                and parts[1].startswith(b"\xff\xd8") and parts[1].endswith(b"\xff\xd9"))
+                and _jpeg_matches(parts[1], info["color_shape"]))
     if len(parts) != 1:
         return False
     if kind == "depth_z16":
         h, w = cfg["image_shape"]
         return len(parts[0]) == h * w * 2
-    return parts[0].startswith(b"\xff\xd8") and parts[0].endswith(b"\xff\xd9")
+    return _jpeg_matches(parts[0], cfg["image_shape"])
 
 
 def check(config, timeout, require_all=True):

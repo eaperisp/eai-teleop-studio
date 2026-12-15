@@ -110,6 +110,18 @@ def v4l2_modes(path, fourcc):
                     yield w, h, round(den / num)
 
 
+def realsense_modes(device, depth=False):
+    import pyrealsense2 as rs
+    profiles = [p for sensor in device.query_sensors() for p in sensor.get_stream_profiles()]
+
+    def available(stream, fmt):
+        return {(p.as_video_stream_profile().width(), p.as_video_stream_profile().height(), p.fps())
+                for p in profiles if p.stream_type() == stream and p.format() == fmt}
+
+    color = available(rs.stream.color, rs.format.bgr8)
+    return color & available(rs.stream.depth, rs.format.z16) if depth else color
+
+
 def camera_modes(camera, cfg):
     kind = cfg.get("type", "uvc").lower()
     if kind == "opencv":
@@ -118,16 +130,7 @@ def camera_modes(camera, cfg):
         modes = ((m.width, m.height, m.fps) for m in camera.cap.available_modes
                  if m.format_name == "MJPG")
     elif kind == "realsense":
-        import pyrealsense2 as rs
-        profiles = [p for s in camera._device.query_sensors() for p in s.get_stream_profiles()]
-
-        def available(stream, fmt):
-            return {(p.as_video_stream_profile().width(), p.as_video_stream_profile().height(), p.fps())
-                    for p in profiles if p.stream_type() == stream and p.format() == fmt}
-
-        modes = available(rs.stream.color, rs.format.bgr8)
-        if cfg.get("enable_depth"):
-            modes &= available(rs.stream.depth, rs.format.z16)
+        modes = realsense_modes(camera._device, cfg.get("enable_depth"))
     else:
         return []
     return sorted({m for m in modes if valid_mode(m)})

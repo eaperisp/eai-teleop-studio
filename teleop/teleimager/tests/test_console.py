@@ -46,7 +46,7 @@ class ModeTests(unittest.TestCase):
             store.path.write_text('{"head_camera": [0, 0, "bad"]}')
             cfg = config("g1d")
             ModeStore(cfg, directory).restore(cfg)
-            self.assertEqual(mode_of(cfg["head_camera"]), (640, 480, 30))
+            self.assertEqual(mode_of(cfg["head_camera"]), (1920, 1080, 30))
 
     def test_wrist_capture_can_queue_the_next_frame(self):
         cfg = config("g1d")

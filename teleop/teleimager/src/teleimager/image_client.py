@@ -39,6 +39,28 @@ logger_mp.setLevel(logging_mp.INFO)
 # ========================================================
 # Utility tools
 # ========================================================
+class LatestQueue:
+    """One pending item. A producer never waits for a slow consumer to drain it."""
+
+    def __init__(self):
+        self._ready = threading.Condition()
+        self._items = deque(maxlen=1)
+
+    def put_nowait(self, item):
+        with self._ready:
+            self._items.append(item)
+            self._ready.notify()
+
+    def get(self, timeout=None):
+        with self._ready:
+            if not self._ready.wait_for(lambda: self._items, timeout):
+                raise queue.Empty
+            return self._items.pop()
+
+    def get_nowait(self):
+        return self.get(timeout=0)
+
+
 class TripleRingBuffer:
     def __init__(self):
         self.buffer = [None, None, None]
@@ -114,7 +136,7 @@ class ZMQ_PublisherThread(threading.Thread):
         self._context = context
         self._socket = None
         self._running = True
-        self._queue = queue.Queue(maxsize=1)
+        self._queue = LatestQueue()
         self._conflate = conflate
         self._error = None
         self._started = threading.Event()
@@ -137,20 +159,13 @@ class ZMQ_PublisherThread(threading.Thread):
             raise ValueError("Cannot conflate multipart messages")
         if not self._running:
             return
-        while True:
-            try:
-                self._queue.put_nowait(data)
-                return
-            except queue.Full:
-                with contextlib.suppress(queue.Empty):
-                    self._queue.get_nowait()
+        self._queue.put_nowait(data)
 
     def stop(self) -> None:
         """Stop the publisher thread gracefully."""
         self._running = False
         # Put a sentinel value(None) to unblock the queue if needed
-        with contextlib.suppress(queue.Full):
-            self._queue.put_nowait(None)
+        self._queue.put_nowait(None)
         self.join(timeout=1)
         if self.is_alive():
             logger_mp.warning("Publisher thread did not stop gracefully")
@@ -473,7 +488,7 @@ class ZMQ_SubscriberThread(threading.Thread):
         self._fps_monitor = SimpleFPSMonitor(window_size=10)
         if self._request_bgr:
             self._bgr_3ring_buffer = TripleRingBuffer()
-            self._bgr_decode_queue = queue.Queue(maxsize=1)
+            self._bgr_decode_queue = LatestQueue()
             self._decoder_thread = threading.Thread(target=self._decoder_loop, daemon=True)
             self._decoder_thread.start()
         else:
@@ -533,15 +548,23 @@ class ZMQ_SubscriberThread(threading.Thread):
     def _decoder_loop(self):
         while self._running:
             try:
-                jpg_bytes = self._bgr_decode_queue.get(timeout=0.1)
-                if jpg_bytes is None:
+                payload = self._bgr_decode_queue.get(timeout=0.1)
+                if payload is None:
+                    self._bgr_3ring_buffer.write(None)
                     continue
-                img_numpy = self._decode_image(jpg_bytes)
-                self._bgr_3ring_buffer.write(img_numpy)
-                self._bgr_decode_queue.task_done()
+                if self._data_format == "rgbd":
+                    decoded = self._decode_rgbd_parts(payload)
+                    if decoded is not None and not self._has_marked_stale:
+                        self._rgbd_3ring_buffer.write(decoded)
+                else:
+                    decoded = self._decode_image(payload)
+                    if not self._has_marked_stale:
+                        self._bgr_3ring_buffer.write((payload, decoded))
             except queue.Empty:
                 continue
-        
+            except (TypeError, ValueError, AttributeError) as exc:
+                logger_mp.warning(f"Invalid frame skipped: {exc}")
+
     def _wait_for_start(self, timeout: float = 1.0) -> bool:
         """Wait until socket context is ready"""
         return self._started.wait(timeout=timeout)
@@ -570,13 +593,17 @@ class ZMQ_SubscriberThread(threading.Thread):
         if not self._request_bgr:
             return TeleImage(fps=current_fps, jpg=jpg_data)
 
-        bgr_data = self._bgr_3ring_buffer.read()
-        return TeleImage(fps=current_fps, jpg=jpg_data, bgr=bgr_data)
+        # Return bytes and pixels belonging to the same completed decode.
+        pair = self._bgr_3ring_buffer.read()
+        if pair is None or self._has_marked_stale:
+            return TeleImage(fps=current_fps, jpg=None, bgr=None)
+        return TeleImage(fps=current_fps, jpg=pair[0], bgr=pair[1])
 
     def stop(self) -> None:
         """Stop the subscriber thread gracefully."""
         self._running = False
-        self.join(timeout=1.0)
+        if self.ident is not None:
+            self.join(timeout=1.0)
         if self.is_alive():
             logger_mp.warning("Subscriber thread did not stop gracefully")
         if getattr(self, "_decoder_thread", None) is not None:
@@ -604,33 +631,26 @@ class ZMQ_SubscriberThread(threading.Thread):
                 events = dict(poller.poll(timeout=100))
                 if self._socket in events:
                     try:
-                        # receive the latest message
+                        # ZMQ_CONFLATE is unsafe for multipart messages. Drain complete
+                        # RGB-D packets, then replace the pending decoder input as a unit.
                         if self._data_format == "rgbd":
-                            parts = self._socket.recv_multipart()
-                            rgbd_data = self._decode_rgbd_parts(parts)
-                            if rgbd_data is None:
-                                continue
-                            self._rgbd_3ring_buffer.write(rgbd_data)
-                            self._last_message_at = time.monotonic()
-                            self._has_marked_stale = False
-                            self._fps_monitor.tick()
-                            continue
-
-                        img_bytes = self._socket.recv()
-                        # write to 3-ring-buffer
-                        self._jpg_3ring_buffer.write(img_bytes)
-                        if self._data_format == "depth_z16":
-                            self._depth_3ring_buffer.write(self._decode_depth(img_bytes))
+                            payload = self._socket.recv_multipart()
+                            while self._running and self._socket.poll(0, zmq.POLLIN):
+                                payload = self._socket.recv_multipart()
+                            if not self._request_bgr:
+                                decoded = self._decode_rgbd_parts(payload)
+                                if decoded is None:
+                                    continue
+                                self._rgbd_3ring_buffer.write(decoded)
+                        else:
+                            payload = self._socket.recv()
+                            self._jpg_3ring_buffer.write(payload)
+                            if self._data_format == "depth_z16":
+                                self._depth_3ring_buffer.write(self._decode_depth(payload))
                         self._last_message_at = time.monotonic()
                         self._has_marked_stale = False
-                        # enqueue for decoding if needed
-                        if self._request_bgr:
-                            try:
-                                if self._bgr_decode_queue.full():
-                                    self._bgr_decode_queue.get_nowait()
-                                self._bgr_decode_queue.put_nowait(img_bytes)
-                            except queue.Full:
-                                pass
+                        if self._request_bgr and self._data_format != "depth_z16":
+                            self._bgr_decode_queue.put_nowait(payload)
                         # update fps
                         self._fps_monitor.tick()
                         
@@ -648,12 +668,7 @@ class ZMQ_SubscriberThread(threading.Thread):
                             if self._data_format == "rgbd":
                                 self._rgbd_3ring_buffer.write(None)
                             if self._request_bgr:
-                                try:
-                                    if self._bgr_decode_queue.full():
-                                        self._bgr_decode_queue.get_nowait()
-                                    self._bgr_decode_queue.put_nowait(None)
-                                except queue.Full:
-                                    pass
+                                self._bgr_decode_queue.put_nowait(None)
                             self._has_marked_stale = True
                         self._fps_monitor.reset()
                         if now - self._last_stale_log_at >= 5.0:

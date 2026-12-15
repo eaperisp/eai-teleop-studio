@@ -16,6 +16,7 @@ logger_mp = logging_mp.getLogger(__name__)
 logger_mp.setLevel(logging_mp.INFO)
 import os
 import argparse
+from dataclasses import dataclass, field
 from .modes import ModeStore, mode_settings, verify_frame
 import re
 from .configuration import config_port, load_config, resolve_config, validate_config
@@ -30,7 +31,7 @@ import signal
 import functools
 import subprocess
 import platform
-from .image_client import TripleRingBuffer, ZMQ_PublisherManager, ZMQ_Responser
+from .image_client import LatestQueue, TripleRingBuffer, ZMQ_PublisherManager, ZMQ_Responser
 # webrtc dependencies
 import asyncio
 import json
@@ -341,7 +342,7 @@ class BGRArrayVideoStreamTrack(MediaStreamTrack):
         frame = await self._queue.get()
         return frame
 
-    def push_frame(self, bgr_numpy: np.ndarray, loop: Optional[asyncio.AbstractEventLoop] = None):
+    def push_frame(self, bgr_numpy: np.ndarray):
         if bgr_numpy is None:
             return
 
@@ -365,21 +366,10 @@ class BGRArrayVideoStreamTrack(MediaStreamTrack):
             logger_mp.debug(f"Conversion failed: {e}")
             return
 
-        # 2. Push to queue thread-safely
-        target_loop = loop or asyncio.get_event_loop()
-        if target_loop.is_closed():
-            return
-            
-        def _put():
-            try:
-                # Drop old frame if queue is full (Low Latency strategy)
-                if self._queue.full():
-                    self._queue.get_nowait()
-                self._queue.put_nowait(video_frame)
-            except Exception:
-                pass
-
-        target_loop.call_soon_threadsafe(_put)
+        # Called by this track's event loop. Never queue a callback per frame.
+        if self._queue.full():
+            self._queue.get_nowait()
+        self._queue.put_nowait(video_frame)
 
 
 class WebRTC_PublisherThread(threading.Thread):
@@ -397,7 +387,7 @@ class WebRTC_PublisherThread(threading.Thread):
         self._pcs = set()
         self._start_event = threading.Event()
         self._stop_event = threading.Event()
-        self._frame_queue = queue.Queue(maxsize=1)
+        self._frame_queue = LatestQueue()
         self._last_frame = 0.0
         self._error = None
 
@@ -550,17 +540,17 @@ class WebRTC_PublisherThread(threading.Thread):
             # Frame Pushing Loop
             while not self._stop_event.is_set():
                 try:
-                    # Non-blocking check for new frames
-                    if not self._frame_queue.empty():
-                        # Get frame (no pickling overhead in Threads!)
-                        frame = self._frame_queue.get_nowait()
-                        self._bgr_track.push_frame(frame, loop=self._loop)
-                        self._last_frame = time.monotonic()
-                    
-                    # CRITICAL: Yield control to asyncio loop to handle WebRTC packets
-                    await asyncio.sleep(0.005)
-                except Exception:
-                    await asyncio.sleep(0.005)
+                    stamp, frame = self._frame_queue.get_nowait()
+                    self._last_frame = stamp
+                    if self._pcs and time.monotonic() - stamp < 2.0:
+                        if isinstance(frame, bytes):
+                            frame = cv2.imdecode(np.frombuffer(frame, np.uint8), cv2.IMREAD_COLOR)
+                        self._bgr_track.push_frame(frame)
+                except queue.Empty:
+                    pass
+                except cv2.error as exc:
+                    logger_mp.warning(f"WebRTC frame decode failed: {exc}")
+                await asyncio.sleep(0.005)
 
         try:
             self._loop.run_until_complete(_main())
@@ -584,16 +574,8 @@ class WebRTC_PublisherThread(threading.Thread):
             finally:
                 self._loop.close()
 
-    def send(self, data: np.ndarray):
-        """Send data to the processing thread."""
-        # Simple drop-frame logic if queue is full
-        if not self._frame_queue.full():
-            self._frame_queue.put(data)
-        else:
-            try:
-                self._frame_queue.get_nowait()
-                self._frame_queue.put(data)
-            except: pass
+    def send(self, data):
+        self._frame_queue.put_nowait((time.monotonic(), data))
 
     def stop(self):
         self._stop_event.set()
@@ -1021,14 +1003,48 @@ class BaseCamera:
         """Release camera resources."""
         raise NotImplementedError
 
-class RealSenseCamera(BaseCamera):
+@dataclass
+class Capture:
+    """One acquisition, including its paired depth and original timestamps."""
+    jpeg: Optional[bytes] = None
+    bgr: Optional[np.ndarray] = None
+    depth: Optional[bytes] = None
+    stamp: int = field(default_factory=time.monotonic_ns)
+    wall: int = field(default_factory=time.time_ns)
+
+    def encoded(self):
+        if self.jpeg is None and self.bgr is not None:
+            ok, data = cv2.imencode(".jpg", self.bgr)
+            if not ok:
+                raise RuntimeError("JPEG encoding failed")
+            self.jpeg = data.tobytes()
+        return self.jpeg
+
+
+class ColorCamera(BaseCamera):
+    capture = None
+
+    def get_jpeg_bytes(self):
+        return self.capture.encoded() if self.capture and self._enable_zmq else None
+
+    def get_bgr_frame(self):
+        if not self.capture:
+            return None
+        if self.capture.bgr is not None:
+            return self.capture.bgr
+        return cv2.imdecode(np.frombuffer(self.capture.jpeg, np.uint8), cv2.IMREAD_COLOR)
+
+    def get_depth_frame(self):
+        return self.capture.depth if self.capture else None
+
+
+class RealSenseCamera(ColorCamera):
     def __init__(self, cam_topic, serial_number, img_shape, fps, 
                  enable_zmq=True, zmq_port = 55555, enable_webrtc=False, webrtc_port=66666, webrtc_codec=None, enable_depth=False):
         rs = self.check_pyrealsense2_install()
         super().__init__(cam_topic, img_shape, fps, enable_zmq, zmq_port, enable_webrtc, webrtc_port, webrtc_codec)
         self._serial_number = serial_number
         self._enable_depth = enable_depth
-        self._latest_depth = None
         try:
             align_to = rs.stream.color
             self.align = rs.align(align_to)
@@ -1036,7 +1052,15 @@ class RealSenseCamera(BaseCamera):
             config = rs.config()
             config.enable_device(self._serial_number)
 
-            config.enable_stream(rs.stream.color, self._img_shape[1], self._img_shape[0], rs.format.bgr8, self._fps)
+            # Let OpenCV handle native YUYV on color-only cameras. On Jetson the
+            # SDK BGR conversion can take longer than a 1080p frame interval.
+            width, height = self._img_shape[1], self._img_shape[0]
+            self._yuyv = False
+            if not self._enable_depth and hasattr(config, "can_resolve"):
+                config.enable_stream(rs.stream.color, width, height, rs.format.yuyv, self._fps)
+                self._yuyv = config.can_resolve(rs.pipeline_wrapper(self.pipeline))
+            if not self._yuyv:
+                config.enable_stream(rs.stream.color, width, height, rs.format.bgr8, self._fps)
             if self._enable_depth:
                 config.enable_stream(rs.stream.depth, self._img_shape[1], self._img_shape[0], rs.format.z16, self._fps)
 
@@ -1078,35 +1102,21 @@ class RealSenseCamera(BaseCamera):
     
     def _update_frame(self):
         frames = self.pipeline.wait_for_frames(2000)
-        aligned_frames = self.align.process(frames)
-        color_frame = aligned_frames.get_color_frame()
-        if not color_frame:
+        aligned = self.align.process(frames) if self._enable_depth else frames
+        color = aligned.get_color_frame()
+        if not color:
             raise RuntimeError("No RealSense color frame")
-
-        if self._enable_depth:   
-            depth_frame = aligned_frames.get_depth_frame()
-            if depth_frame:
-                self._latest_depth = np.asanyarray(depth_frame.get_data())
-            else:
-                self._latest_depth = None
-
-        bgr_numpy = np.asanyarray(color_frame.get_data())
-
-        if self._enable_webrtc:
-            self._webrtc_buffer.write(bgr_numpy)
-
-        if self._enable_zmq:
-            ok, buf = cv2.imencode(".jpg", bgr_numpy)
-            if ok:
-                self._zmq_buffer.write(buf.tobytes())
-        
-        if not self._ready.is_set():
-            self._ready.set()
-    
-    def get_depth_frame(self):
-        if self._latest_depth is None:
-            return None
-        return self._latest_depth.tobytes()
+        depth = aligned.get_depth_frame() if self._enable_depth else None
+        # Release SDK buffers before the next read, even if encoding stalls.
+        image = np.asanyarray(color.get_data())
+        if self._yuyv:
+            packed = image.view(np.uint8).reshape(self._img_shape[0], self._img_shape[1], 2)
+            bgr = cv2.cvtColor(packed, cv2.COLOR_YUV2BGR_YUY2)
+        else:
+            bgr = image.copy()
+        self.capture = Capture(bgr=bgr,
+                               depth=np.asanyarray(depth.get_data()).tobytes() if depth else None)
+        self._ready.set()
 
     def release(self):
         pipeline, self.pipeline = self.pipeline, None
@@ -1114,7 +1124,7 @@ class RealSenseCamera(BaseCamera):
             pipeline.stop()
         logger_mp.info(f"[RealSenseCamera] Released {self._cam_topic}")
 
-class UVCCamera(BaseCamera):
+class UVCCamera(ColorCamera):
     def __init__(self, cam_topic, uid, img_shape, fps, 
                  enable_zmq=True, zmq_port=55555, enable_webrtc=False, webrtc_port=66666, webrtc_codec=None):
         super().__init__(cam_topic, img_shape, fps, enable_zmq, zmq_port, enable_webrtc, webrtc_port, webrtc_codec)
@@ -1149,23 +1159,11 @@ class UVCCamera(BaseCamera):
         raise ValueError("[UVCCamera] No matching uvc mode found")
 
     def _update_frame(self):
-        if self.cap is not None:
-            frame = self.cap.get_frame_robust()
-            if frame is not None:
-                if self._enable_zmq and frame.jpeg_buffer is None:
-                    raise RuntimeError("Missing UVC JPEG frame")
-                if self._enable_zmq:
-                    if frame.jpeg_buffer is not None:
-                        self._zmq_buffer.write(bytes(frame.jpeg_buffer))
-
-                if self._enable_webrtc:
-                    if frame.bgr is not None:
-                        self._webrtc_buffer.write(frame.bgr)
-
-                if not self._ready.is_set():
-                    self._ready.set()
-            else:
-                raise RuntimeError
+        frame = self.cap.get_frame_robust()
+        if frame is None or frame.jpeg_buffer is None:
+            raise RuntimeError("Missing UVC JPEG frame")
+        self.capture = Capture(jpeg=bytes(frame.jpeg_buffer))
+        self._ready.set()
 
     def release(self):
         cap, self.cap = self.cap, None
@@ -1173,7 +1171,7 @@ class UVCCamera(BaseCamera):
             cap.close()
         logger_mp.info(f"[UVCCamera] Released {self._cam_topic}")
 
-class OpenCVCamera(BaseCamera):
+class OpenCVCamera(ColorCamera):
     def __init__(self, cam_topic, video_path, img_shape, fps, 
                  enable_zmq=True, zmq_port=55555, enable_webrtc=False, webrtc_port=66666, webrtc_codec=None,
                  fourcc="MJPG", buffer_size=None):
@@ -1191,12 +1189,29 @@ class OpenCVCamera(BaseCamera):
 
         if buffer_size is not None and not self.cap.set(cv2.CAP_PROP_BUFFERSIZE, buffer_size):
             logger_mp.warning(f"[OpenCVCamera] {cam_topic} could not set buffer size {buffer_size}")
-        # Test if the camera can read frames
-        if not self._can_read_frame():
+        # Avoid a lossy decode/re-encode for USB MJPEG. Some OpenCV builds
+        # ignore CONVERT_RGB or return padded data. Verify before using raw mode.
+        self._raw_jpeg = False
+        if self._fourcc == "MJPG" and self.cap.set(cv2.CAP_PROP_CONVERT_RGB, 0):
+            ok, sample = self.cap.read()
+            jpeg = self._jpeg_payload(sample) if ok else None
+            if jpeg:
+                decoded = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
+                self._raw_jpeg = decoded is not None and decoded.shape[:2] == tuple(self._img_shape)
+            if not self._raw_jpeg:
+                self.cap.set(cv2.CAP_PROP_CONVERT_RGB, 1)
+        if not self._raw_jpeg and not self._can_read_frame():
             self.release()
-            raise RuntimeError(f"[OpenCVCamera] Camera {self._cam_topic} failed to initialize or read frames.")
-        else:
-            logger_mp.info(str(self))
+            raise RuntimeError(f"[OpenCVCamera] Camera {self._cam_topic} failed to read frames.")
+        logger_mp.info(f"{self} native MJPEG={self._raw_jpeg}")
+
+    @staticmethod
+    def _jpeg_payload(frame):
+        if frame is None or frame.ndim > 2:
+            return None
+        data = frame.tobytes()
+        end = data.rfind(b"\xff\xd9")
+        return data[:end + 2] if data.startswith(b"\xff\xd8") and end > 2 else None
 
     def __str__(self):
         return (
@@ -1211,21 +1226,17 @@ class OpenCVCamera(BaseCamera):
         return success
     
     def _update_frame(self):
-        if self.cap is not None:
-            ret, bgr_numpy = self.cap.read()
-            if ret:
-                if self._enable_webrtc:
-                    self._webrtc_buffer.write(bgr_numpy)
-
-                if self._enable_zmq:
-                    ok, buf = cv2.imencode(".jpg", bgr_numpy)
-                    if ok:
-                        self._zmq_buffer.write(buf.tobytes())
-                
-                if not self._ready.is_set():
-                    self._ready.set()
-            else:
-                raise RuntimeError
+        ok, frame = self.cap.read()
+        if not ok:
+            raise RuntimeError("V4L2 capture failed")
+        if self._raw_jpeg:
+            jpeg = self._jpeg_payload(frame)
+            if not jpeg:
+                raise RuntimeError("Incomplete MJPEG frame")
+            self.capture = Capture(jpeg=jpeg)
+        else:
+            self.capture = Capture(bgr=frame)
+        self._ready.set()
 
     def release(self):
         if self.cap is not None:
@@ -1635,29 +1646,41 @@ class ImageServer:
         return OpenCVCamera(name, path, *args, fourcc=cfg.get("fourcc", "MJPG"),
                             buffer_size=cfg.get("buffer_size"))
 
-    def _forward(self, name, cfg, camera):
-        jpeg = camera.get_jpeg_bytes()
+    def _forward(self, name, cfg, frame):
+        # Do not let the JPEG encoder block acquisition. Already compressed
+        # cameras also pass the original JPEG to WebRTC for on-demand decoding.
+        if cfg.get("enable_webrtc"):
+            video = frame.bgr if frame.bgr is not None else frame.jpeg
+            if video is not None:
+                self._webrtc_publisher_manager.publish(
+                    video, cfg["webrtc_port"], host=self._webrtc_host, codec_pref=cfg.get("webrtc_codec"))
+        jpeg = frame.encoded() if cfg.get("enable_zmq") or name in self._pair_sources else frame.jpeg
+        if time.monotonic_ns() - frame.stamp > self._failure_timeout * 1e9:
+            return
         if self.console and name in self.console.channels:
-            self.console.publish(name, jpeg if jpeg is not None else camera.get_bgr_frame())
+            self.console.publish(name, jpeg if jpeg is not None else frame.bgr)
         if name in self._pair_sources:
-            # Capture both D435 buffers before the next wait_for_frames. The H2
-            # depth device is independent, so timestamp each input separately.
-            snapshot = (time.monotonic_ns(), time.time_ns(), jpeg, camera.get_depth_frame())
             with self._snapshot_lock:
-                self._snapshots[name] = snapshot
+                self._snapshots[name] = (frame.stamp, frame.wall, jpeg, frame.depth)
         if cfg.get("enable_zmq") and jpeg is not None:
             self._zmq_publisher_manager.publish(jpeg, cfg["zmq_port"], host=self._zmq_host)
-        if camera.enable_webrtc():
-            bgr = camera.get_bgr_frame()
-            if bgr is not None:
-                self._webrtc_publisher_manager.publish(
-                    bgr, cfg["webrtc_port"], host=self._webrtc_host, codec_pref=cfg.get("webrtc_codec"))
+
+    def _output_worker(self, name, cfg, pending):
+        while True:
+            frame = pending.get()
+            if frame is None:
+                return
+            try:
+                self._forward(name, cfg, frame)
+            except Exception as exc:
+                logger_mp.warning(f"[Image Server] Dropped {name} frame: {exc}")
 
     def _camera_worker(self, name, cfg):
         """Own open/read/release in one thread. No stale-frame publishing on disconnect."""
         channel = self.console.channels.get(name) if self.console else None
         while not self._stop_event.is_set():
-            camera = None
+            camera = output = None
+            pending = LatestQueue()
             trial = channel.pending if channel else None
             try:
                 target = dict(cfg, **mode_settings(trial)) if trial else cfg
@@ -1673,12 +1696,19 @@ class ImageServer:
                         verify_frame(camera, target)
                     self.console.commit(name, target)
                     trial = None
+                output = threading.Thread(target=self._output_worker, args=(name, cfg, pending),
+                                          name=f"{name}_out", daemon=True)
+                output.start()
                 interval = 1.0 / cfg.get("fps", 30)
                 last_success = deadline = time.monotonic()
                 while not self._stop_event.is_set() and not (channel and channel.pending):
                     try:
                         if camera._update_frame() is not False:
-                            self._forward(name, cfg, camera)
+                            if isinstance(camera, ColorCamera):
+                                pending.put_nowait(camera.capture)
+                            else:
+                                pending.put_nowait(Capture(camera.get_jpeg_bytes(), camera.get_bgr_frame(),
+                                                           camera.get_depth_frame()))
                             last_success = time.monotonic()
                     except Exception:
                         if time.monotonic() - last_success >= self._failure_timeout:
@@ -1692,6 +1722,9 @@ class ImageServer:
                 else:
                     logger_mp.warning(f"[Image Server] {name} offline: {exc}. Retrying in 2s.")
             finally:
+                if output is not None:
+                    pending.put_nowait(None)
+                    output.join()
                 if channel:
                     self.console.offline(name)
                 with self._snapshot_lock:
@@ -1837,7 +1870,7 @@ def _serve():
                 raise ValueError("Camera console requires HTTPS")
             tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             tls.load_cert_chain(CERT_PEM_PATH, KEY_PEM_PATH)
-            profile = {"g1": "G1", "g1d": "G1-D", "cam_config_server": "H2"}.get(path.stem, path.stem)
+            profile = {"g1": "G1", "g1d": "G1-D", "cam_config_server": "H2", "h2": "H2"}.get(path.stem, path.stem)
             server.console = CameraConsole(server._sensors, modes, profile, management_token())
         except (OSError, ValueError) as exc:
             logger_mp.error(f"Camera console disabled: {exc}")

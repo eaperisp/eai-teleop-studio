@@ -6,7 +6,7 @@ webrtc:
 head_camera:
   type: realsense
   serial_number: "153222071408"
-  image_shape: [480, 640]
+  image_shape: [1080, 1920]
   binocular: false
   fps: 30
   enable_zmq: true
@@ -25,7 +25,7 @@ left_wrist_camera:
   video_index: 0
   fourcc: MJPG
   buffer_size: 2
-  image_shape: [480, 640]
+  image_shape: [1080, 1920]
   binocular: false
   fps: 30
   enable_zmq: true
@@ -42,7 +42,7 @@ right_wrist_camera:
   video_index: 0
   fourcc: MJPG
   buffer_size: 2
-  image_shape: [480, 640]
+  image_shape: [1080, 1920]
   binocular: false
   fps: 30
   enable_zmq: true

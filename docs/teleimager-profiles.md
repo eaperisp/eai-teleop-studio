@@ -10,11 +10,45 @@
 | G1-D | [g1d.yaml](../teleop/teleimager/src/teleimager/profiles/g1d.yaml) | 头、左腕、右腕 | 60001–60003 | 55555–55557 |
 | H2 | [cam_config_server.yaml](../teleop/teleimager/cam_config_server.yaml) | 头、躯干、左腕、右腕 | 60001–60004 | 55555–55558，另有头部 RGB-D 55560 |
 
-从仓库根目录以可编辑方式安装。优先级为命令行选项、`TELEIMAGER_CONFIG`、`TELEIMAGER_PROFILE`，无参数默认沿用 H2 配置及 [H2 配置生成工具](../tools/generate_h2_camera_config.py)。自定义机型可复制一份 YAML 到项目外，使用 `--config /绝对路径/cameras.yaml`。图像尺寸顺序为高、宽。换设备后用实际硬件标识替换示例序列号。
+从仓库根目录以可编辑方式安装。显式路径优先。指定机型时优先读取本机生成的同名配置，其次读取表中的模板。无命令行参数时先检查 `TELEIMAGER_CONFIG` 和 `TELEIMAGER_PROFILE`。未指定机型时默认沿用 H2 配置及 [H2 配置生成工具](../tools/generate_h2_camera_config.py)。自定义机型可复制一份 YAML 到项目外，使用 `--config /绝对路径/cameras.yaml`。图像尺寸顺序为高、宽。换设备后用实际硬件标识替换示例序列号。
 
 - G1 使用 PyUVC 的 MJPG 模式。头部为 1280×480 横向双目。确保服务用户有对应 USB 权限。
-- G1-D 头部使用 RealSense SDK 序列号，腕部使用设备序列号、USB 接口和视频索引定位。不要把 SDK 序列号替换为 USB 设备号。三路默认为 640×480、30 FPS。腕部 OpenCV 使用两个 V4L2 缓冲区，让驱动在解码上一帧时继续接收下一帧。
+- G1-D 头部使用 RealSense SDK 序列号，腕部使用设备序列号、USB 接口和视频索引定位。不要把 SDK 序列号替换为 USB 设备号。本机型模板的三路均为 1920×1080、30 FPS。腕部 OpenCV 使用两个 V4L2 缓冲区，让驱动在解码上一帧时继续接收下一帧。
 - H2 保留原有盒子部署方式。示例采用 YUYV 彩色图和 FFmpeg 读取的 Z16 深度图。生成其他组合后，以实际 YAML 为准。
+
+## 查询设备与更换相机
+
+在本体的仓库根目录执行 [相机工具](../tools/cameras.sh)。程序使用机载 teleimager 环境，自动读取机载服务的机型。其他机器可通过 `TELEIMAGER_PYTHON` 指定解释器并用 `--profile g1`、`--profile g1d` 或 `--profile h2` 选择机型。已激活环境时也可以使用 `python -m teleimager.cameras`。源码见 [cameras.py](../teleop/teleimager/src/teleimager/cameras.py)。
+
+```bash
+cd ~/eai-teleop-studio
+bash tools/cameras.sh list
+bash tools/cameras.sh list --json
+bash tools/cameras.sh setup
+```
+
+- `list` 不停流，显示安装位置、设备序列号、型号、厂商、USB 端口、成像类型和可用的分辨率及帧率。RealSense 使用 SDK 的彩色模式和深度能力。Linux USB 相机查询 V4L2 的 MJPG、YUYV 和 Z16 离散模式。已被 PyUVC 独占的设备可从开启的本机 HTTPS 管理页面读取。USB 产品名重复序列号时，型号显示未上报。普通 USB 描述符无法可靠判别拼接双目，需核对机型配置中的 `binocular`。
+- `setup` 为所有启用位置计算默认参数。优先选择 30 FPS 下像素数最大的模式。没有 30 FPS 时，在最大分辨率下选最接近 30 的可用帧率。启用 RealSense 深度时彩色和深度须共用模式。采用设备实际支持的像素格式，WebRTC 和 ZMQ 端口保持不变。
+- 如果是新装机，先用 `--bind` 指明无法按序列号匹配的位置，例如 `bash tools/cameras.sh setup --bind head=123456789012 --bind left=0007 --bind right=0008`。确认后在命令末尾添加 `--apply`。全量初始化会重置启用位置的网页参数。只更换一路时请用下方的 `replace`。
+
+### 更换故障相机
+
+结束录制，按设备要求断电更换并重新开机。登录后先运行 `bash tools/cameras.sh list`，核对序列号和位置。以下示例更换左腕。位置可以是 `head`、`left`、`right` 或 `torso`。
+
+```bash
+bash tools/cameras.sh replace left
+bash tools/cameras.sh replace left --apply
+```
+
+1. 旧序列号仍在线时会沿用该设备。旧设备已移除且只有一台未绑定设备时，工具会将其作为候选。多个候选必须指定新序列号，例如 `bash tools/cameras.sh replace left --bind left=0007 --apply`。没有唯一序列号时可固定到 USB 接口，例如 `--bind left=usb:1-2.3`，此后需使用相同的 USB 插口。RealSense 应始终使用 SDK 序列号。
+2. 不加 `--apply` 仅预览。应用时使用服务账户运行，按提示输入 sudo 密码授权重启。不要用 sudo 运行整个工具。参数保存到 `~/.config/eai-teleimager/profiles/<机型>.yaml`，旧配置备份为同目录中的 `<机型>.previous.yaml`。保留其他相机已保存的网页设置，替换路采用新的默认模式。若启动或严格检查失败，工具会恢复原配置并再次重启。已拆下的旧设备仍需重新接入才能恢复该路画面。
+3. 查看 `https://<本体地址>:60010/`，核对每个位置的实际画面。更换镜头或相机后，先核对相机标定和依赖图像尺寸的应用，再开始采集。无法推断的绑定、已被别的位置使用的相机或不匹配的深度流会被拒绝。
+
+### 积压时的处理
+
+采集、输出、WebRTC 和订阅端解码各保留一个待处理帧，慢消费者恢复后直接处理最新帧。RGB-D 的元数据、彩色图和深度图整组替换。已经进入编码器、网络或浏览器的帧无法撤回。相机驱动的两个 V4L2 缓冲区用于并行采集。MJPG 相机优先直传已验证的原始 JPEG。RealSense 仅采集彩色图时优先使用可用的原生 YUYV，转换为 BGR 后再编码。
+
+30 FPS 是采集目标。网络、WebRTC 编码和接收端负载可能使实际收到的帧数降低。记录任务需要连续画面时，请先测量工作站的接收帧率，必要时降低分辨率。
 
 ## 机载环境
 

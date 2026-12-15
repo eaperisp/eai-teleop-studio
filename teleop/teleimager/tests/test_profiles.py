@@ -12,14 +12,14 @@ import numpy as np
 import cv2
 from aiortc import RTCConfiguration, RTCPeerConnection, RTCSessionDescription
 
-from teleimager.configuration import load_config, resolve_config, validate_config
+from teleimager.configuration import PROFILES, load_config, resolve_config, validate_config
 from teleimager.healthcheck import check
 from teleimager.image_client import ImageClient, ZMQ_PublisherThread
 from teleimager import image_server as server
 
 
 def config(profile):
-    return load_config(resolve_config(profile))
+    return load_config(PROFILES[profile.lower().replace("-", "")])
 
 
 def ports(count):

@@ -43,4 +43,5 @@ build-backend = "setuptools.build_meta"
 
 [project.scripts]
 teleimager-server = "teleimager.image_server:main"
+teleimager-cameras = "teleimager.cameras:main"
 teleimager-client = "teleimager.image_client:main"

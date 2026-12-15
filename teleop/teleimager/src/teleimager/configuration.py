@@ -13,6 +13,10 @@ PROFILES = {
 }
 
 
+def local_profile(key):
+    return Path.home() / ".config" / "eai-teleimager" / "profiles" / f"{key}.yaml"
+
+
 def resolve_config(profile=None, config=None):
     if profile is None and config is None:
         config = os.getenv("TELEIMAGER_CONFIG")
@@ -22,7 +26,8 @@ def resolve_config(profile=None, config=None):
     key = (profile or "h2").lower().replace("-", "")
     if key not in PROFILES:
         raise ValueError(f"Unknown camera profile {profile!r}. Choose g1, g1d or h2.")
-    return PROFILES[key]
+    local = local_profile(key)
+    return local if local.is_file() else PROFILES[key]
 
 
 def config_port():
