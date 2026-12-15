@@ -1,15 +1,18 @@
 "use strict";
 const $ = id => document.getElementById(id);
-const labels = {
-  head_camera: "头部", left_wrist_camera: "左腕",
-  right_wrist_camera: "右腕", torso_camera: "躯干"
-};
+const positions = { head: "头部", left_wrist: "左腕", right_wrist: "右腕", torso: "躯干" };
+const types = { monocular: "单目", binocular: "双目", depth: "深度" };
 const drivers = { opencv: "OpenCV", realsense: "RealSense", uvc: "UVC" };
-const label = cam => labels[cam.name] || cam.name;
+const label = cam => positions[cam.position || cam.name.replace(/_camera$/, "")] || cam.name;
+function optionText(cam) {
+  const device = cam.model || cam.manufacturer;
+  const status = cam.pending ? "切换中" : cam.online ? "" : "离线";
+  return [label(cam), device, cam.model ? "" : cam.serial_number, status].filter(Boolean).join(" · ");
+}
 const size = mode => mode[0] + " × " + mode[1];
 const describe = mode => size(mode) + " · " + mode[2] + " FPS";
 const same = (a, b) => String(a) === String(b);
-const buttons = new Map();
+let cameras = [];
 let active, draft, formKey, instance, expected, intent, token = "";
 let connected = false, restarting = false, polling = false;
 let frameURL, previewID = 0, request;
@@ -122,12 +125,17 @@ function select(cam) {
     if (changed || !same(cam.mode, active.mode)) clearPreview("正在加载画面…");
   }
   active = cam;
-  for (const [name, btn] of buttons) btn.setAttribute("aria-pressed", name === cam.name);
+  $("cameras").value = cam.name;
   if (cam.pending || !cam.online) clearPreview(cam.pending ? "正在切换采集模式…" : "暂无画面，正在重连…");
   $("actualSize").textContent = cam.online ? size(cam.mode) : "—";
   $("actualFps").textContent = cam.online && cam.measured ? cam.measured.toFixed(1) + " FPS" : "—";
   $("driver").textContent = drivers[cam.driver] || cam.driver;
-  $("format").textContent = cam.format + (cam.binocular ? " · 双目" : "");
+  $("position").textContent = label(cam);
+  $("serial").textContent = cam.serial_number || "未上报";
+  $("model").textContent = cam.model || (cam.manufacturer ? "未上报（厂商 " + cam.manufacturer + "）" : "未上报");
+  const output = cam.imaging_type === "depth" ? (cam.depth_enabled ? " · 彩色与深度" : " · 仅彩色") : "";
+  $("imaging").textContent = (types[cam.imaging_type] || (cam.binocular ? "双目" : "单目")) + output;
+  $("format").textContent = cam.format;
   $("zmq").textContent = cam.zmq || "未启用";
   $("webrtc").textContent = cam.webrtc ? cam.codec.toUpperCase() + " · " + cam.webrtc : "未启用";
   $("stream").hidden = !cam.webrtc;
@@ -137,6 +145,47 @@ function select(cam) {
     $("stream").href = target;
   }
   controls();
+}
+
+$("cameras").onchange = event => {
+  const cam = cameras.find(c => c.name === event.target.value);
+  if (!cam) return;
+  select(cam);
+};
+
+function renderCameras(list) {
+  cameras = list;
+  const picker = $("cameras");
+  picker.disabled = restarting || !list.length;
+  const count = list.filter(c => c.online && !c.pending).length;
+  $("count").textContent = count + " / " + list.length + " 在线";
+  $("count").className = !count ? "" : count === list.length ? "on" : "partial";
+  if (!list.length) {
+    if (active) $("dialog").close();
+    active = expected = formKey = null;
+    picker.replaceChildren(new Option("暂无相机", ""));
+    $("resolution").replaceChildren();
+    $("rates").replaceChildren();
+    $("reset").disabled = $("apply").disabled = $("resolution").disabled = true;
+    for (const field of document.querySelectorAll("dd, .metrics b")) field.textContent = "—";
+    $("stream").hidden = true;
+    message("");
+    clearPreview("未启用彩色相机");
+    return;
+  }
+  // Never replace the native select during ordinary FPS updates.
+  if (list.length !== picker.options.length ||
+      list.some((c, i) => picker.options[i].value !== c.name)) {
+    picker.replaceChildren(...list.map(c => new Option(optionText(c), c.name)));
+  }
+  list.forEach((cam, i) => {
+    const text = optionText(cam);
+    if (picker.options[i].text !== text) picker.options[i].text = text;
+  });
+  // Keep the selected camera even while offline, so an edit cannot target another device.
+  const choice = list.find(c => c.name === active?.name) || list.find(c => c.online) || list[0];
+  if (active && active.name !== choice.name) $("dialog").close();
+  select(choice);
 }
 
 function render(state) {
@@ -149,8 +198,6 @@ function render(state) {
     }
     instance = state.instance;
     restarting = false;
-    buttons.clear();
-    $("cameras").replaceChildren();
   }
   connected = true;
   if (state.restarting) restarting = true;
@@ -158,20 +205,7 @@ function render(state) {
   $("connection").textContent = restarting ? "重启中" : "已连接";
   $("connection").classList.toggle("on", !restarting);
   $("restart").disabled = restarting;
-  for (const cam of state.cameras) {
-    if (!buttons.has(cam.name)) {
-      const button = document.createElement("button");
-      button.append(document.createElement("i"), label(cam));
-      buttons.set(cam.name, button);
-      $("cameras").append(button);
-    }
-    const button = buttons.get(cam.name);
-    button.classList.toggle("on", cam.online && !cam.pending);
-    button.onclick = () => select(cam);
-  }
-  const camera = state.cameras.find(c => c.name === active?.name) || state.cameras[0];
-  if (camera) select(camera);
-  else clearPreview("未启用彩色相机");
+  renderCameras(state.cameras);
 }
 
 async function poll() {
@@ -184,7 +218,9 @@ async function poll() {
     $("connection").textContent = restarting ? "重启中" : "连接中断";
     $("connection").classList.remove("on");
     $("restart").disabled = true;
-    for (const button of buttons.values()) button.classList.remove("on");
+    $("cameras").disabled = true;
+    $("count").className = "";
+    $("count").textContent = "等待连接";
     clearPreview(restarting ? "相机服务重启中，正在等待恢复…" : "服务连接中断，正在重连…");
     $("actualFps").textContent = $("actualSize").textContent = "—";
     if (active) controls();

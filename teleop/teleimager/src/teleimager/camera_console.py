@@ -12,6 +12,7 @@ import time
 from aiohttp import web
 import cv2
 
+from .camera_info import identify
 from .modes import STATE_DIR, camera_modes, mode_of, valid_mode
 
 log = logging.getLogger(__name__)
@@ -40,8 +41,10 @@ def management_token(directory=STATE_DIR):
 
 
 class Channel:
-    def __init__(self, cfg, default):
+    def __init__(self, cfg, default, rgbd):
         self.cfg = cfg
+        self.identity = {}
+        self.depth_enabled = bool(rgbd or cfg.get("enable_depth"))
         self.default = default
         self.modes = []
         self.pending = None
@@ -57,7 +60,16 @@ class Channel:
         fps = 0
         if online and len(self.times) > 1:
             fps = (len(self.times) - 1) / max(1e-6, self.times[-1] - self.times[0])
+        # Hardware type and the enabled streams are independent (e.g. RGB-only D435).
+        kind = "binocular" if self.cfg.get("binocular") else "monocular"
+        if self.depth_enabled or self.identity.get("depth_capable"):
+            kind = "depth"
         return dict(name=name, driver=self.cfg.get("type", "uvc"),
+                    position=name[:-7] if name.endswith("_camera") else name,
+                    serial_number=self.identity.get("serial_number") or str(self.cfg.get("serial_number") or ""),
+                    model=self.identity.get("model") or self.cfg.get("model") or "",
+                    manufacturer=self.identity.get("manufacturer", ""),
+                    imaging_type=self.cfg.get("imaging_type") or kind, depth_enabled=self.depth_enabled,
                     format=self.cfg.get("fourcc", "BGR8" if self.cfg.get("type") == "realsense" else "MJPG"),
                     binocular=bool(self.cfg.get("binocular")),
                     zmq=self.cfg.get("zmq_port") if self.cfg.get("enable_zmq") else None,
@@ -75,17 +87,25 @@ class CameraConsole:
         self.instance = secrets.token_hex(8)
         self.restarting = False
         self.lock = threading.Lock()
-        self.channels = {name: Channel(cfg, store.defaults[name]) for name, cfg in sensors.items()
-                         if name in store.defaults}
+        self.channels = {
+            name: Channel(cfg, store.defaults[name], name in store.rgbd_sources)
+            for name, cfg in sensors.items() if name in store.defaults
+        }
 
     def opened(self, name, camera):
         ch = self.channels[name]
+        try:
+            identity = identify(camera, ch.cfg)
+        except Exception:
+            log.warning("Cannot read device identity for %s", name, exc_info=True)
+            identity = {}
         try:
             modes = camera_modes(camera, ch.cfg)
         except Exception:
             log.exception("Cannot enumerate %s modes", name)
             modes = []
         with self.lock:
+            ch.identity = identity
             ch.modes = modes
 
     def publish(self, name, frame):

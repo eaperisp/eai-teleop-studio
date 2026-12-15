@@ -3,6 +3,7 @@ import asyncio
 import os
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import threading
 import time
 import unittest
@@ -11,6 +12,7 @@ from unittest.mock import patch, Mock
 from aiohttp.test_utils import TestClient, TestServer
 
 from teleimager.camera_console import CameraConsole, management_token
+from teleimager.camera_info import identify, _video_identity
 from teleimager.image_server import ImageServer
 from teleimager.modes import ModeStore, camera_modes, mode_of
 from test_profiles import config, FakeSensor, ports
@@ -61,6 +63,63 @@ class ModeTests(unittest.TestCase):
         self.assertNotIn("head_rgbd_camera", defaults)
 
 
+class IdentityTests(unittest.TestCase):
+    def test_one_three_four_and_rgbd_source_only(self):
+        for key, expected in [("g1", ["head"]), ("g1d", ["head", "left_wrist", "right_wrist"]),
+                              ("h2", ["head", "torso", "left_wrist", "right_wrist"])]:
+            cfg = config(key)
+            if key == "h2":
+                cfg["head_camera"].update(enable_zmq=False, enable_webrtc=False)
+            console = CameraConsole(cfg, ModeStore(cfg), key, "test")
+            info = [c.describe(name) for name, c in console.channels.items()]
+            self.assertEqual([c["position"] for c in info], expected)
+            if key == "g1":
+                self.assertEqual(info[0]["imaging_type"], "binocular")
+            if key == "g1d":
+                self.assertEqual(info[1]["serial_number"], "0001")
+                self.assertEqual(info[1]["imaging_type"], "monocular")
+            if key == "h2":
+                self.assertEqual(info[0]["imaging_type"], "depth")
+                self.assertTrue(info[0]["depth_enabled"])
+
+    def test_realsense_sdk_identity_when_only_color_enabled(self):
+        cfg = config("g1d")
+        device = Mock()
+        device.get_info.side_effect = {"serial": "000009", "name": "Example D435"}.__getitem__
+        device.query_sensors.return_value = [Mock(is_depth_sensor=Mock(return_value=True))]
+        rs = SimpleNamespace(camera_info=SimpleNamespace(serial_number="serial", name="name"))
+        console = CameraConsole(cfg, ModeStore(cfg), "g1d", "test")
+        with patch.dict("sys.modules", pyrealsense2=rs), patch(
+                "teleimager.camera_console.camera_modes", return_value=[]):
+            console.opened("head_camera", Mock(_device=device))
+        info = console.channels["head_camera"].describe("head_camera")
+        self.assertEqual((info["model"], info["serial_number"]), ("Example D435", "000009"))
+        self.assertEqual(info["imaging_type"], "depth")
+        self.assertFalse(info["depth_enabled"])
+
+    def test_uvc_uses_matching_uid(self):
+        devices = [{"uid": "1:1", "name": "Wrong"}, {"uid": "2:3", "name": "Stereo", "serialNumber": "007"}]
+        with patch.dict("sys.modules", uvc=SimpleNamespace(device_list=lambda: devices)):
+            info = identify(Mock(uid="2:3"), config("g1")["head_camera"])
+        self.assertEqual((info["model"], info["serial_number"]), ("Stereo", "007"))
+
+    def test_usb_model_fallback_and_hub_boundary(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            node = root / "video0" / "device"
+            node.mkdir(parents=True)
+            (node / "idVendor").write_text("0002")
+            (node / "manufacturer").write_text("JSK-WDR")
+            (node / "product").write_text("0002")
+            (root / "serial").write_text("HUB")
+            self.assertEqual(_video_identity("/dev/video0", root), ("", "0002", "JSK-WDR"))
+        cfg = config("g1d")["right_wrist_camera"]
+        with patch("teleimager.camera_info._video_identity", return_value=("0002", "0002", "JSK-WDR")):
+            info = identify(Mock(), cfg)
+            self.assertEqual((info["serial_number"], info["manufacturer"], info["model"]), ("0002", "JSK-WDR", ""))
+            self.assertEqual(identify(Mock(), dict(cfg, model="Wrist A"))["model"], "Wrist A")
+
+
 class ConsoleTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -95,6 +154,9 @@ class ConsoleTests(unittest.IsolatedAsyncioTestCase):
                 params = dict(params, image_shape=[10, 20])  # driver substituted a resolution
             return FakeSensor(name, params)
 
+        identity = patch("teleimager.camera_console.identify", return_value={})
+        identity.start()
+        self.addCleanup(identity.stop)
         modes = patch("teleimager.camera_console.camera_modes",
                       return_value=[(64, 48, 30), (80, 60, 15), (80, 60, 24), (80, 60, 60)])
         modes.start()

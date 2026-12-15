@@ -43,6 +43,10 @@ def validate_config(config):
         ports[port] = label
 
     def check_sensor(name, cfg):
+        if cfg.get("imaging_type", "monocular") not in ("monocular", "binocular", "depth"):
+            raise ValueError(f"{name}: invalid imaging_type")
+        if "model" in cfg and not isinstance(cfg["model"], str):
+            raise ValueError(f"{name}: model must be a string")
         shape = cfg.get("image_shape")
         if not isinstance(shape, (list, tuple)) or len(shape) != 2 or any(
             type(x) is not int or x <= 0 for x in shape

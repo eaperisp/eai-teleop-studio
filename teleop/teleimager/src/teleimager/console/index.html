@@ -25,7 +25,11 @@
   </div>
   <div class="workspace">
     <section class="panel viewer" aria-label="相机画面">
-      <nav id="cameras" aria-label="切换相机"></nav>
+      <div class="row picker">
+        <label for="cameras">选择相机</label>
+        <select id="cameras" disabled><option>正在连接…</option></select>
+        <span id="count" role="status"></span>
+      </div>
       <div id="screen">
         <img id="photo" alt="" hidden>
         <span id="empty"><svg><use href="#camera"/></svg><span id="waiting">正在连接相机…</span></span>
@@ -42,6 +46,12 @@
       <div class="row caption"><h2><svg><use href="#settings"/></svg>相机参数</h2>
         <button class="link" id="reset" disabled>恢复默认</button>
       </div>
+      <dl id="identity">
+        <dt>安装位置</dt><dd id="position">—</dd>
+        <dt>成像类型</dt><dd id="imaging">—</dd>
+        <dt>型号</dt><dd id="model">—</dd>
+        <dt>序列号</dt><dd id="serial">—</dd>
+      </dl>
       <div class="form">
         <label for="resolution">分辨率</label>
         <select id="resolution" disabled></select>
@@ -51,15 +61,15 @@
         <button class="primary" id="apply" disabled><svg><use href="#check"/></svg>应用并保存</button>
         <p class="hint">仅本路短暂断流，请在采集结束后调整。</p>
       </div>
-      <div class="details">
-        <h3>设备信息</h3>
+      <details class="details">
+        <summary>驱动与传输</summary>
         <dl>
           <dt>驱动</dt><dd id="driver">—</dd>
           <dt>采集格式</dt><dd id="format">—</dd>
           <dt>WebRTC</dt><dd id="webrtc">—</dd>
           <dt>ZMQ 端口</dt><dd id="zmq">—</dd>
         </dl>
-      </div>
+      </details>
     </section>
   </div>
 </main>

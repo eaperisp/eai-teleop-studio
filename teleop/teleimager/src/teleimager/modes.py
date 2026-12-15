@@ -36,10 +36,15 @@ class ModeStore:
     def __init__(self, config, directory=STATE_DIR):
         digest = hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()[:16]
         self.path = directory / f"modes-{digest}.json"
+        # An RGB-D output may be the only subscriber of its physical color source.
+        self.rgbd_sources = {
+            cfg.get("color_camera", "head_camera") for cfg in config.values()
+            if cfg.get("type", "").lower() == "rgbd" and cfg.get("enable_zmq")
+        }
         self.defaults = {
             name: mode_of(cfg) for name, cfg in config.items()
             if name != "webrtc" and cfg.get("type", "uvc").lower() in ("uvc", "realsense", "opencv")
-            and (cfg.get("enable_zmq") or cfg.get("enable_webrtc"))
+            and (cfg.get("enable_zmq") or cfg.get("enable_webrtc") or name in self.rgbd_sources)
         }
         self.saved = {}
 
