@@ -32,7 +32,7 @@ Homepage = "https://github.com/unitreerobotics/teleimager"
 package-dir = {"" = "src"}
 
 [tool.setuptools.package-data]
-teleimager = ["profiles/*.yaml"]
+teleimager = ["profiles/*.yaml", "console/*.html", "console/*.js", "console/*.css"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

@@ -16,6 +16,7 @@ head_camera:
   webrtc_codec: h264
   enable_depth: false
 
+# Keep a second V4L2 buffer queued while OpenCV decodes the previous USB frame.
 left_wrist_camera:
   type: opencv
   serial_number: "0001"
@@ -23,7 +24,7 @@ left_wrist_camera:
   usb_interface: "1.0"
   video_index: 0
   fourcc: MJPG
-  buffer_size: 1
+  buffer_size: 2
   image_shape: [480, 640]
   binocular: false
   fps: 30
@@ -40,7 +41,7 @@ right_wrist_camera:
   usb_interface: "1.0"
   video_index: 0
   fourcc: MJPG
-  buffer_size: 1
+  buffer_size: 2
   image_shape: [480, 640]
   binocular: false
   fps: 30

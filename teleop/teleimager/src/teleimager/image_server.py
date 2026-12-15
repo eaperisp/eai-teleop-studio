@@ -16,6 +16,7 @@ logger_mp = logging_mp.getLogger(__name__)
 logger_mp.setLevel(logging_mp.INFO)
 import os
 import argparse
+from .modes import ModeStore, mode_settings, verify_frame
 import re
 from .configuration import config_port, load_config, resolve_config, validate_config
 import glob
@@ -116,7 +117,8 @@ def jetson_software_encode_frame(self, frame: av.VideoFrame, force_keyframe: boo
             self.codec.bit_rate = self.target_bitrate
             self.codec.pix_fmt = "yuv420p"
             self.codec.framerate = fractions.Fraction(30, 1)
-            self.codec.time_base = fractions.Fraction(1, 30)
+            # Retain the track's RTP clock even when changing capture FPS.
+            self.codec.time_base = frame.time_base or fractions.Fraction(1, 90000)
         
             self.codec.options = {
                 "preset": "ultrafast",
@@ -192,6 +194,7 @@ INDEX_HTML = """
         </a>
     </h1>
 
+    <div><a id="console" hidden>相机预览与设置</a></div>
     <button id="start" onclick="start()">Start</button>
     <button id="stop" style="display: none" onclick="stop()">Stop</button>
     
@@ -207,6 +210,14 @@ INDEX_HTML = """
 
 CLIENT_JS = """
 var pc = null;
+const consolePort = Number('__CONSOLE_PORT__');
+if (consolePort) {
+    const link = document.getElementById('console');
+    const destination = new URL('/', location.origin);
+    destination.port = consolePort;
+    link.href = destination.href;
+    link.hidden = false;
+}
 
 function negotiate() {
     const connection = pc;
@@ -414,7 +425,8 @@ class WebRTC_PublisherThread(threading.Thread):
         return web.Response(content_type="text/html", text=INDEX_HTML)
     
     async def _javascript(self, request: web.Request) -> web.Response:
-        return web.Response(content_type="application/javascript", text=CLIENT_JS)
+        return web.Response(content_type="application/javascript", text=CLIENT_JS.replace(
+            "__CONSOLE_PORT__", str(int(os.getenv("TELEIMAGER_CONSOLE_PORT", "0")))))
 
     async def _options(self, request):
         return web.Response(
@@ -1526,6 +1538,7 @@ class ImageServer:
     def __init__(self, cam_config, realsense_enable=False, camera_finder_verbose=False, isaacsim_enable=False):
         validate_config(cam_config)
         _apply_webrtc_config(cam_config.get("webrtc", {}))
+        self.console = None
         self._isaacsim_enable = isaacsim_enable
         self._stop_event = threading.Event()
         self._publisher_threads = []
@@ -1624,6 +1637,8 @@ class ImageServer:
 
     def _forward(self, name, cfg, camera):
         jpeg = camera.get_jpeg_bytes()
+        if self.console and name in self.console.channels:
+            self.console.publish(name, jpeg if jpeg is not None else camera.get_bgr_frame())
         if name in self._pair_sources:
             # Capture both D435 buffers before the next wait_for_frames. The H2
             # depth device is independent, so timestamp each input separately.
@@ -1640,13 +1655,27 @@ class ImageServer:
 
     def _camera_worker(self, name, cfg):
         """Own open/read/release in one thread. No stale-frame publishing on disconnect."""
-        interval = 1.0 / cfg.get("fps", 30)
+        channel = self.console.channels.get(name) if self.console else None
         while not self._stop_event.is_set():
             camera = None
+            trial = channel.pending if channel else None
             try:
-                camera = self._open_camera(name, cfg)
+                target = dict(cfg, **mode_settings(trial)) if trial else cfg
+                camera = self._open_camera(name, target)
+                if channel:
+                    self.console.opened(name, camera)
+                if trial:
+                    # Never feed trial frames into ZMQ, WebRTC or RGB-D. A failed
+                    # attempt leaves cfg unchanged for the next open.
+                    for _ in range(3):
+                        if camera._update_frame() is False:
+                            raise RuntimeError("No test frame")
+                        verify_frame(camera, target)
+                    self.console.commit(name, target)
+                    trial = None
+                interval = 1.0 / cfg.get("fps", 30)
                 last_success = deadline = time.monotonic()
-                while not self._stop_event.is_set():
+                while not self._stop_event.is_set() and not (channel and channel.pending):
                     try:
                         if camera._update_frame() is not False:
                             self._forward(name, cfg, camera)
@@ -1657,8 +1686,14 @@ class ImageServer:
                     deadline = max(deadline + interval, time.monotonic())
                     self._stop_event.wait(max(0.0, deadline - time.monotonic()))
             except Exception as exc:
-                logger_mp.warning(f"[Image Server] {name} offline: {exc}. Retrying in 2s.")
+                if trial:
+                    self.console.rollback(name)
+                    logger_mp.warning(f"[Image Server] {name} failed mode {trial}, restoring: {exc}")
+                else:
+                    logger_mp.warning(f"[Image Server] {name} offline: {exc}. Retrying in 2s.")
             finally:
+                if channel:
+                    self.console.offline(name)
                 with self._snapshot_lock:
                     self._snapshots.pop(name, None)
                 if camera is not None:
@@ -1666,7 +1701,8 @@ class ImageServer:
                         camera.release()
                     except Exception as exc:
                         logger_mp.warning(f"[Image Server] {name} release: {exc}")
-            self._stop_event.wait(2.0)
+            if not trial and not (channel and channel.pending):
+                self._stop_event.wait(2.0)
 
     def _rgbd_pub(self, name, pair):
         color, depth = pair
@@ -1757,7 +1793,7 @@ def run_isaacsim_server():
     server.start()
     return server
 
-def main():
+def _serve():
     # command line args
     parser = argparse.ArgumentParser()
     parser.add_argument('--cf', action = 'store_true', help = 'Enable camera found mode, print all connected cameras info')
@@ -1775,6 +1811,8 @@ def main():
     try:
         path = resolve_config(args.profile, args.config)
         config = load_config(path)
+        modes = ModeStore(config)
+        modes.restore(config)
         _apply_webrtc_config(config.get("webrtc", {}))
     except (OSError, ValueError, yaml.YAMLError) as exc:
         parser.error(str(exc))
@@ -1791,10 +1829,36 @@ def main():
     if os.getenv("TELEIMAGER_RELOAD_UVC", "0") == "1":
         reload_uvc_driver()
     server = ImageServer(config, realsense_enable=args.rs)
+    port = int(os.getenv("TELEIMAGER_CONSOLE_PORT", "0"))
+    if port:
+        from .camera_console import CameraConsole, management_token
+        try:
+            if WEBRTC_SCHEME != "https":
+                raise ValueError("Camera console requires HTTPS")
+            tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            tls.load_cert_chain(CERT_PEM_PATH, KEY_PEM_PATH)
+            profile = {"g1": "G1", "g1d": "G1-D", "cam_config_server": "H2"}.get(path.stem, path.stem)
+            server.console = CameraConsole(server._sensors, modes, profile, management_token())
+        except (OSError, ValueError) as exc:
+            logger_mp.error(f"Camera console disabled: {exc}")
     signal.signal(signal.SIGINT, functools.partial(signal_handler, server))
     signal.signal(signal.SIGTERM, functools.partial(signal_handler, server))
     server.start()
+    if server.console:
+        try:
+            asyncio.run(server.console.run(server, server._webrtc_host, port, tls))
+        except OSError as exc:
+            logger_mp.error(f"Camera console unavailable: {exc}")
     server.wait()
+    return server.console and server.console.restarting
+
+
+def main():
+    while _serve():
+        # The supplied systemd unit uses Restart=always. Let it relaunch the
+        # process, including logging helpers. Standalone runs rebuild in place.
+        if os.getenv("TELEIMAGER_SYSTEMD_RESTART") == "1":
+            break
 
 
 if __name__ == "__main__":

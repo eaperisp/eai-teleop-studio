@@ -9,6 +9,7 @@ from urllib.request import HTTPSHandler, ProxyHandler, build_opener
 
 import zmq
 
+from .modes import ModeStore
 from .configuration import config_port, load_config, resolve_config
 
 
@@ -48,7 +49,7 @@ def check(config, timeout, require_all=True):
         for name, cfg in config.items():
             if name == "webrtc":
                 continue
-            for key in ("type", "serial_number", "image_shape", "zmq_port", "webrtc_port"):
+            for key in ("type", "serial_number", "image_shape", "fps", "zmq_port", "webrtc_port"):
                 if live.get(name, {}).get(key) != cfg.get(key):
                     raise RuntimeError(f"Unexpected live setting {name}.{key}")
             if cfg.get("enable_zmq"):
@@ -95,4 +96,6 @@ if __name__ == "__main__":
     parser.add_argument("--timeout", type=float, default=15)
     parser.add_argument("--allow-partial", action="store_true")
     args = parser.parse_args()
-    check(load_config(resolve_config(args.profile, args.config)), args.timeout, not args.allow_partial)
+    config = load_config(resolve_config(args.profile, args.config))
+    ModeStore(config).restore(config)
+    check(config, args.timeout, not args.allow_partial)

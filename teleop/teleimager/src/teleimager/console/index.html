@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>相机预览 · TeleImager</title>
+  <link rel="stylesheet" href="/console.css">
+  <script src="/console.js" defer></script>
+</head>
+<body>
+<svg aria-hidden="true" class="sprites" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="refresh" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8m0-5v5h5"/></symbol>
+  <symbol id="settings" viewBox="0 0 24 24"><path d="M3 6h3m4 0h11M3 12h11m4 0h3M3 18h5m4 0h9"/><circle cx="8" cy="6" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="10" cy="18" r="2"/></symbol>
+  <symbol id="maximize" viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/></symbol>
+  <symbol id="check" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></symbol>
+  <symbol id="camera" viewBox="0 0 24 24"><path d="M3 7h4l2-3h6l2 3h4v13H3Z"/><circle cx="12" cy="13" r="4"/></symbol>
+</svg>
+<header><div class="wrap row">
+  <div class="brand"><svg width="33" height="33" viewBox="0 0 32 32" fill="none" aria-hidden="true"><rect width="32" height="32" rx="9" fill="#235be8"/><g stroke="white" stroke-width="2.15" stroke-linecap="round" stroke-linejoin="round"><path d="M7 12V9Q7 7 9 7h3m8 0h3q2 0 2 2v3m0 8v3q0 2-2 2h-3m-8 0H9q-2 0-2-2v-3"/><circle cx="16" cy="16" r="4.5"/></g></svg>TeleImager</div>
+  <div class="host"><strong id="profile"></strong><span id="address"></span><span id="connection" role="status">连接中</span></div>
+</div></header>
+<main class="wrap">
+  <div class="row heading"><h1>相机预览</h1>
+    <button id="restart" disabled><svg><use href="#refresh"/></svg>重启相机服务</button>
+  </div>
+  <div class="workspace">
+    <section class="panel viewer" aria-label="相机画面">
+      <nav id="cameras" aria-label="切换相机"></nav>
+      <div id="screen">
+        <img id="photo" alt="" hidden>
+        <span id="empty"><svg><use href="#camera"/></svg><span id="waiting">正在连接相机…</span></span>
+        <span class="badge" id="live" hidden><i></i>实时预览</span>
+        <button id="fullscreen" title="切换全屏" aria-label="切换全屏"><svg><use href="#maximize"/></svg></button>
+      </div>
+      <div class="row metrics">
+        <span>分辨率 <b id="actualSize">—</b></span>
+        <span>采集帧率 <b id="actualFps">—</b></span>
+        <a href="/" id="stream" target="_blank" rel="noopener" hidden>WebRTC ↗</a>
+      </div>
+    </section>
+    <section class="panel editor">
+      <div class="row caption"><h2><svg><use href="#settings"/></svg>相机参数</h2>
+        <button class="link" id="reset" disabled>恢复默认</button>
+      </div>
+      <div class="form">
+        <label for="resolution">分辨率</label>
+        <select id="resolution" disabled></select>
+        <label id="fpsLabel">帧率 <span>FPS</span></label>
+        <div id="rates" role="group" aria-labelledby="fpsLabel"></div>
+        <div id="message" role="status"></div>
+        <button class="primary" id="apply" disabled><svg><use href="#check"/></svg>应用并保存</button>
+        <p class="hint">仅本路短暂断流，请在采集结束后调整。</p>
+      </div>
+      <div class="details">
+        <h3>设备信息</h3>
+        <dl>
+          <dt>驱动</dt><dd id="driver">—</dd>
+          <dt>采集格式</dt><dd id="format">—</dd>
+          <dt>WebRTC</dt><dd id="webrtc">—</dd>
+          <dt>ZMQ 端口</dt><dd id="zmq">—</dd>
+        </dl>
+      </div>
+    </section>
+  </div>
+</main>
+<dialog id="dialog">
+  <form id="confirm">
+    <h2 id="title"></h2>
+    <p id="description"></p>
+    <div id="credentials">
+      <label for="key">管理令牌</label>
+      <input id="key" type="password" autocomplete="off" placeholder="输入本机管理令牌">
+      <p class="hint">登录机器人读取以下文件。页面只在内存中暂存令牌。</p>
+      <code>~/.config/eai-teleimager/management.token</code>
+    </div>
+    <p id="error" role="alert"></p>
+    <div class="actions">
+      <button type="button" id="cancel">取消</button>
+      <button class="primary" id="submit">确认</button>
+    </div>
+  </form>
+</dialog>
+</body>
+</html>
