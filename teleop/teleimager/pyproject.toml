@@ -21,6 +21,8 @@ server = [
     "aiohttp",
     "aiortc",
     "pupil-labs-uvc",
+    "psutil",
+    "av",
 ]
 
 [project.urls]
@@ -28,6 +30,9 @@ Homepage = "https://github.com/unitreerobotics/teleimager"
 
 [tool.setuptools]
 package-dir = {"" = "src"}
+
+[tool.setuptools.package-data]
+teleimager = ["profiles/*.yaml"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

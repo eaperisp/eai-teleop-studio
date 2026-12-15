@@ -1,0 +1,51 @@
+# Use the RealSense SDK serial (not the USB product serial).
+webrtc:
+  bitrate: {min: 2000000, default: 5000000, max: 8000000}
+  gop_length: 60
+
+head_camera:
+  type: realsense
+  serial_number: "153222071408"
+  image_shape: [480, 640]
+  binocular: false
+  fps: 30
+  enable_zmq: true
+  zmq_port: 55555
+  enable_webrtc: true
+  webrtc_port: 60001
+  webrtc_codec: h264
+  enable_depth: false
+
+left_wrist_camera:
+  type: opencv
+  serial_number: "0001"
+  direct_video_id: true
+  usb_interface: "1.0"
+  video_index: 0
+  fourcc: MJPG
+  buffer_size: 1
+  image_shape: [480, 640]
+  binocular: false
+  fps: 30
+  enable_zmq: true
+  zmq_port: 55556
+  enable_webrtc: true
+  webrtc_port: 60002
+  webrtc_codec: h264
+
+right_wrist_camera:
+  type: opencv
+  serial_number: "0002"
+  direct_video_id: true
+  usb_interface: "1.0"
+  video_index: 0
+  fourcc: MJPG
+  buffer_size: 1
+  image_shape: [480, 640]
+  binocular: false
+  fps: 30
+  enable_zmq: true
+  zmq_port: 55557
+  enable_webrtc: true
+  webrtc_port: 60003
+  webrtc_codec: h264
