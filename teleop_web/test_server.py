@@ -17,7 +17,7 @@ class ValidationTests(unittest.TestCase):
             "arm": "H2", "ee": "inspire_dfx", "input_mode": "hand",
             "img_server_ip": "192.168.123.5", "network_interface": "eth0",
         })
-        task = validate_task({"name": "h2_pico_inspire_dfx_test", "description": "测试采集"})
+        task = validate_task({"name": "h2_pico_inspire_dfx_test", "instruction": "Test arm control", "description": "测试采集"})
         with patch.dict("os.environ", {"XR_TELEOP_PYTHON": "python"}):
             command = build_command(device, task, Path("/home/user/xr_teleoperate/data/datasets"))
         self.assertIn("--arm=H2", command)
@@ -30,7 +30,7 @@ class ValidationTests(unittest.TestCase):
     def test_task_name_rejects_path_traversal_and_spaces(self):
         for name in ("../escape", "pick cup", "中文名", ""):
             with self.subTest(name=name), self.assertRaises(ValidationError):
-                validate_task({"name": name, "description": "描述"})
+                validate_task({"name": name, "instruction": "Test arm control", "description": "描述"})
 
     def test_invalid_webrtc_ip_is_rejected(self):
         with self.assertRaises(ValidationError):
@@ -42,14 +42,14 @@ class ValidationTests(unittest.TestCase):
 
     def test_default_xr_view_is_head_camera(self):
         device = validate_device({"input_mode": "controller", "ee": "none"})
-        task = validate_task({"name": "head_view_test", "description": "默认头部相机"})
+        task = validate_task({"name": "head_view_test", "instruction": "Test arm control", "description": "默认头部相机"})
         command = build_command(device, task, Path("/tmp/datasets"))
         self.assertEqual(device["xr_view"], "head")
         self.assertIn("--xr-view=head", command)
 
     def test_xr_view_quad_builds_expected_command(self):
         device = validate_device({"input_mode": "controller", "ee": "none", "xr_view": "quad"})
-        task = validate_task({"name": "quad_view_test", "description": "四路相机视角"})
+        task = validate_task({"name": "quad_view_test", "instruction": "Test arm control", "description": "四路相机视角"})
         command = build_command(device, task, Path("/tmp/datasets"))
         self.assertIn("--xr-view=quad", command)
 
@@ -82,7 +82,7 @@ class ValidationTests(unittest.TestCase):
 
     def test_controller_mode_omits_end_effector_argument(self):
         device = validate_device({"input_mode": "controller", "ee": "none"})
-        task = validate_task({"name": "arm_only", "description": "仅采集机械臂"})
+        task = validate_task({"name": "arm_only", "instruction": "Test arm control", "description": "仅采集机械臂"})
         command = build_command(device, task, Path("/tmp/datasets"))
         self.assertFalse(any(argument.startswith("--ee=") for argument in command))
 
@@ -208,13 +208,13 @@ class ValidationTests(unittest.TestCase):
 
     def test_hand_tracking_without_adapter_omits_end_effector_argument(self):
         device = validate_device({"input_mode": "hand", "ee": "none"})
-        task = validate_task({"name": "arm_only_hand_tracking", "description": "手部追踪仅控制机械臂"})
+        task = validate_task({"name": "arm_only_hand_tracking", "instruction": "Test arm control", "description": "手部追踪仅控制机械臂"})
         command = build_command(device, task, Path("/tmp/datasets"))
         self.assertFalse(any(argument.startswith("--ee=") for argument in command))
 
     def test_asymmetric_passive_left_inspire_right_builds_side_arguments(self):
         device = validate_device({"input_mode": "hand", "left_ee": "rubber", "right_ee": "inspire_dfx"})
-        task = validate_task({"name": "rubber_left_inspire_right", "description": "左橡胶手右因时手"})
+        task = validate_task({"name": "rubber_left_inspire_right", "instruction": "Test arm control", "description": "左橡胶手右因时手"})
         command = build_command(device, task, Path("/tmp/datasets"))
         self.assertIn("--left-ee=rubber", command)
         self.assertIn("--right-ee=inspire_dfx", command)
@@ -275,10 +275,11 @@ class ValidationTests(unittest.TestCase):
                 "network_interface": "eth0",
             })
             state = manager.create_task({
-                "name": "arm_test", "description": "机械臂测试", "target_episodes": 1,
+                "name": "arm_test", "instruction": "Test arm control", "description": "机械臂测试", "target_episodes": 1,
             })
             manager.start_task(state["tasks"][0]["id"])
-        self.assertEqual(Path(popen.call_args.kwargs["cwd"]), Path(__file__).resolve().parents[1] / "teleop")
+        launch = next(call for call in popen.call_args_list if "teleop_hand_and_arm.py" in str(call.args))
+        self.assertEqual(Path(launch.kwargs["cwd"]), Path(__file__).resolve().parents[1] / "teleop")
 
     @patch("teleop_web.server.IpcBridge")
     @patch("teleop_web.server.subprocess.Popen")
@@ -367,9 +368,10 @@ class ValidationTests(unittest.TestCase):
                 "network_interface": "eth0",
             })
             state = manager.create_task({
+                "instruction": "Pick up the red cup",
                 "name": "pick_red_cup", "description": "拾取红色水杯", "target_episodes": 10,
             })
-            episode_dir = root / "datasets" / "pick_red_cup" / "episode_0001"
+            episode_dir = manager.dataset_root / "pick_red_cup" / "episode_0001"
             (episode_dir / "colors").mkdir(parents=True)
             (episode_dir / "colors" / "000000_color_0.jpg").write_bytes(b"fake-jpeg")
             (episode_dir / "data.json").write_text(json.dumps({
@@ -401,9 +403,10 @@ class ValidationTests(unittest.TestCase):
                 "input_mode": "controller", "network_interface": "eth0", "data_dir": str(root / "data"),
             })
             state = manager.create_task({
+                "instruction": "Pick up the red cup",
                 "name": "pick_red_cup", "description": "拾取红色水杯", "target_episodes": 10,
             })
-            episode_dir = root / "datasets" / "pick_red_cup" / "episode_0002"
+            episode_dir = manager.dataset_root / "pick_red_cup" / "episode_0002"
             color_dir = episode_dir / "colors"
             color_dir.mkdir(parents=True)
             for index in range(4):
@@ -467,23 +470,23 @@ class ValidationTests(unittest.TestCase):
     def test_device_and_task_registry_is_persistent(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            manager = TeleopManager(root / "datasets", root / "console.json")
+            manager = TeleopManager(root / "datasets" / "robot", root / "console.json")
             state = manager.save_device({
-                "name": "H2_01", "arm": "H2", "ee": "none",
+                "data_dir": str(root), "name": "H2_01", "arm": "H2", "ee": "none",
                 "input_mode": "controller", "img_server_ip": "192.168.123.5",
                 "network_interface": "eth0",
             })
             manager.create_task({
-                "name": "pick_red_cup",
+                "name": "pick_red_cup", "instruction": "Pick up the red cup",
                 "description": "拾取红色水杯", "target_episodes": 10,
             })
             manager.save_device({
-                "name": "H2_01_updated", "arm": "H2", "ee": "none",
+                "data_dir": str(root), "name": "H2_01_updated", "arm": "H2", "ee": "none",
                 "input_mode": "controller", "img_server_ip": "192.168.123.6",
                 "network_interface": "eth0",
             })
-            reloaded = TeleopManager(root / "datasets", root / "console.json").state()
-            task_file_payload = (root / "datasets" / "tasks.json").read_text(encoding="utf-8")
+            reloaded = TeleopManager(manager.dataset_root, root / "console.json").state()
+            task_file_payload = manager.task_file.read_text(encoding="utf-8")
             config_file_payload = (root / "console.json").read_text(encoding="utf-8")
         self.assertEqual(reloaded["device"]["name"], "H2_01_updated")
         self.assertEqual(reloaded["device"]["config"]["img_server_ip"], "192.168.123.6")

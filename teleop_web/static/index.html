@@ -15,6 +15,7 @@
       <button class="nav-item active" data-view="devices" title="设备管理"><span>⚙</span>设备管理</button>
       <div class="nav-group"><span>⌁</span>设备调试</div>
       <button class="nav-item sub" data-view="motorDebug" title="电机调试助手"><span>◉</span>电机调试助手</button>
+      <a class="nav-item sub" id="dex1Link" target="_blank" rel="noopener" style="text-decoration:none"><span>Ⅱ</span>Dex1 夹爪控制 ↗</a>
       <button class="nav-item sub" data-view="handDebug" title="灵巧手调试助手"><span>◇</span>灵巧手调试助手</button>
       <div class="nav-group"><span>▦</span>数据管理</div>
       <button class="nav-item sub" data-view="tasks" title="数据采集"><span>●</span>数据采集</button>
@@ -49,8 +50,8 @@
           <div class="form-grid">
             <label><span>设备名称</span><input name="name" placeholder="H2_数据采集" maxlength="64" required></label>
             <label><span>机器人型号</span><select name="arm"><option>H2</option><option>G1_29</option><option>G1_23</option><option>H1_2</option><option>H1</option></select></label>
-            <label><span>左手末端执行器</span><select name="left_ee"><option value="none">不控制</option><option value="rubber">橡胶手</option><option value="motor">电机</option><option>inspire_dfx</option><option>inspire_ftp</option><option>dex3</option><option>dex1</option><option>brainco</option></select><small id="eeHint">主动末端需要 hand 模式</small></label>
-            <label><span>右手末端执行器</span><select name="right_ee"><option value="none">不控制</option><option value="rubber">橡胶手</option><option value="motor">电机</option><option>inspire_dfx</option><option>inspire_ftp</option><option>dex3</option><option>dex1</option><option>brainco</option></select><small>左右不同主动手目前仅支持单侧主动、另一侧被动</small></label>
+            <label><span>左手末端执行器</span><select name="left_ee"><option value="none">不控制</option><option value="rubber">橡胶手</option><option value="motor">电机</option><option>inspire_dfx</option><option>inspire_ftp</option><option>dex3</option><option value="dex1">Dex1-1 两指夹爪</option><option>brainco</option></select><small id="eeHint">Dex1 支持手柄或手部追踪</small></label>
+            <label><span>右手末端执行器</span><select name="right_ee"><option value="none">不控制</option><option value="rubber">橡胶手</option><option value="motor">电机</option><option>inspire_dfx</option><option>inspire_ftp</option><option>dex3</option><option value="dex1">Dex1-1 两指夹爪</option><option>brainco</option></select><small>左右不同主动手目前仅支持单侧主动、另一侧被动</small></label>
             <label><span>输入模式</span><select name="input_mode"><option value="controller">手柄 controller</option><option value="hand">手部追踪 hand</option></select></label>
             <label><span>显示模式</span><select name="display_mode"><option value="immersive">沉浸 immersive</option><option value="ego">第一视角 ego</option><option value="pass-through">透视 pass-through</option></select></label>
             <label><span>VR 相机视角</span><select name="xr_view"><option value="head">仅头部相机 head</option><option value="quad">四路摄像头 quad</option></select><small>手势模式建议使用 pass-through 和 head，避免四路相机遮挡视野</small></label>
@@ -443,7 +444,7 @@
   </div>
 
   <script src="/hand-preview.js?v=20260831-integrated-preview-2" defer></script>
-  <script src="/app.js?v=20260903-hand-panel-order" defer></script>
+  <script src="/app.js?v=20261215-dex1" defer></script>
   <script src="/motor-telemetry.js" defer></script>
 </body>
 </html>

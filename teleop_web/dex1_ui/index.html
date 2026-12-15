@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Dex1-1 夹爪控制 · Teleop Studio</title>
+  <link rel="stylesheet" href="/gripper.css">
+  <script defer src="/gripper.js"></script>
+</head>
+<body>
+<header><div class="wrap bar">
+  <div class="brand"><svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="3" aria-hidden="true"><path d="M5 3v12l6 5h10l6-5V3M11 3v9m10-9v9M16 20v9M9 29h14"/></svg> Teleop Studio</div>
+  <div class="status" id="network">连接中</div>
+</div></header>
+<main class="wrap">
+  <div class="title"><div><div class="eyebrow">UNITREE &nbsp; / &nbsp; DEX1-1</div><h1>双侧夹爪控制</h1></div>
+    <button id="release" class="release" disabled><i></i> 停止并释放控制</button>
+  </div>
+  <section class="controls">
+    <div class="options">
+      <label>控制方式<select id="mode"><option value="manual">手动控制</option><option value="xr">XR 手柄遥操作</option></select></label>
+      <label>接管范围<select id="side"><option value="both">双侧夹爪</option><option value="left">仅左侧</option><option value="right">仅右侧</option></select></label>
+      <label>本体控制码<input type="password" id="code" autocomplete="off" placeholder="输入控制码" maxlength="96"></label>
+      <button id="claim" disabled>接管控制</button>
+      <button id="enterXR" hidden>进入 XR</button>
+    </div>
+    <p id="message" role="status">正在读取左右夹爪状态…</p>
+  </section>
+  <div id="cards"></div>
+  <template id="device">
+    <section class="device">
+      <div class="heading"><div><span class="side"></span><h2></h2></div><span class="badge">等待反馈</span></div>
+      <div class="drawing">
+        <svg viewBox="0 0 320 155" aria-hidden="true">
+          <g fill="#314559" stroke="#1d2c3d" stroke-width="1.5">
+            <rect x="137" y="-8" width="46" height="26" rx="6"/>
+            <rect x="99" y="10" width="122" height="43" rx="9"/>
+            <rect x="112" y="26" width="96" height="15" rx="3" fill="#162738"/>
+            <path d="M119 33h82" stroke="#7592a8" stroke-width="3"/>
+            <path d="M153 18h14" stroke="#62d9be" stroke-width="3"/>
+          </g>
+          <g class="jaw"><path d="M158 36h-20v32l-8 12v45h20V85l8-12Z" fill="#586c80"/><rect x="148" y="88" width="11" height="37" rx="2" fill="#1e3246"/><circle cx="148" cy="56" r="4" fill="#b3c3d0"/></g>
+          <g class="jaw"><path d="M162 36h20v32l8 12v45h-20V85l-8-12Z" fill="#586c80"/><rect x="161" y="88" width="11" height="37" rx="2" fill="#1e3246"/><circle cx="172" cy="56" r="4" fill="#b3c3d0"/></g>
+          <path d="M98 141h124m-124-5v10m124-10v10" stroke="#90a2b6" stroke-dasharray="3 2"/>
+        </svg>
+      </div>
+      <div class="metrics">
+        <div>实际开度<strong class="actual">—</strong></div>
+        <div>实测位置<strong class="position">—</strong></div>
+        <div>反馈距今<strong class="age">—</strong></div>
+      </div>
+      <div class="manual">
+        <label class="target">目标开度 <output>50%</output></label>
+        <input type="range" min="0" max="100" value="50" aria-label="目标开度">
+        <div class="actions">
+          <button data-target="0">按住闭合</button><button data-target="custom">按住执行</button><button data-target="1">按住张开</button>
+        </div>
+      </div>
+      <p class="xr" hidden>按住同侧手柄的侧握键，扣动扳机闭合，松开扳机张开。</p>
+    </section>
+  </template>
+  <footer>
+    <strong>操作说明</strong>
+    <p id="guide">滑块只设置目标。按住按钮才会发送指令，松开即停止发送。0% 为闭合，100% 为张开。</p>
+    <p>请先确认夹爪已标定、行程内无人或障碍物。停止发送不保证夹持物不会掉落。此页面仅控制夹爪。</p>
+  </footer>
+</main>
+</body>
+</html>

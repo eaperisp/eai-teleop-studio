@@ -502,9 +502,11 @@ def validate_device(raw: Any) -> dict[str, Any]:
     device["ik_replay_live_fps"] = ik_replay_live_fps
     left_active = device["left_ee"] not in PASSIVE_END_EFFECTORS
     right_active = device["right_ee"] not in PASSIVE_END_EFFECTORS
-    if device["input_mode"] == "controller" and (left_active or right_active):
-        raise ValidationError("手柄模式不支持灵巧手；请将末端执行器设为不控制，或改用手部追踪模式")
     active_types = {value for value in (device["left_ee"], device["right_ee"]) if value not in PASSIVE_END_EFFECTORS}
+    if device["input_mode"] == "controller" and active_types - {"dex1"}:
+        raise ValidationError("手柄模式不支持该灵巧手，请选择 Dex1 或改用手部追踪模式")
+    if "dex1" in active_types and device["motor_button_control"]:
+        raise ValidationError("Dex1 与电机按键控制不能同时启用")
     if len(active_types) > 1:
         raise ValidationError("左右末端执行器必须一致，或一侧主动、一侧被动；不支持两个不同主动末端")
     if left_active != right_active and next(iter(active_types), None) not in SINGLE_SIDE_ACTIVE_END_EFFECTORS:
@@ -2692,7 +2694,12 @@ class TeleopManager:
             config = saved["device"]["config"]
             migrated = False
             old_network_interface = config.get("network_interface")
-            if old_network_interface in LEGACY_NETWORK_INTERFACES and old_network_interface != DEFAULT_NETWORK_INTERFACE:
+            # eth0 is the onboard G1-D DDS link. Never migrate an existing
+            # interface to a missing desktop NIC.
+            if (old_network_interface in LEGACY_NETWORK_INTERFACES
+                    and old_network_interface != DEFAULT_NETWORK_INTERFACE
+                    and not (Path("/sys/class/net") / old_network_interface).exists()
+                    and (Path("/sys/class/net") / DEFAULT_NETWORK_INTERFACE).exists()):
                 config["network_interface"] = DEFAULT_NETWORK_INTERFACE
                 migrated = True
                 self.logger.write(

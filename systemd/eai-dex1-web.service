@@ -1,0 +1,24 @@
+[Unit]
+Description=EAI Teleop Dex1-1 HTTPS console (user service)
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/eai-teleop-studio
+Environment=PYTHONNOUSERSITE=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=PYTHONUNBUFFERED=1
+Environment=OPENBLAS_NUM_THREADS=1
+Environment=DDS_INTERFACE=eth0
+Environment=DEX1_HOST=0.0.0.0
+Environment=DEX1_PORT=18091
+EnvironmentFile=-%h/.config/eai-teleop/dex1.env
+ExecStart=%h/miniconda3/envs/teleop/bin/python -m teleop_web.dex1 --interface ${DDS_INTERFACE} --host ${DEX1_HOST} --port ${DEX1_PORT} --cert %h/.config/eai-teleimager/cert.pem --key %h/.config/eai-teleimager/key.pem
+UMask=0077
+NoNewPrivileges=true
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=6
+
+[Install]
+WantedBy=default.target
