@@ -90,11 +90,12 @@ class DDS:
             msg.cmds = [motor]
             self.writers[side] = writer, msg
 
-    def send(self, side, q):
-        writer, msg = self.writers[side]
-        msg.cmds[0].q = q
-        if writer.Write(msg) is False:
-            raise RuntimeError(f"Dex1 {side} DDS 发布失败")
+    def send_batch(self, targets):
+        for side, q in targets.items():
+            writer, msg = self.writers[side]
+            msg.cmds[0].q = q
+            if writer.Write(msg) is False:
+                raise RuntimeError(f"Dex1 {side} DDS 发布失败")
 
     def release(self):
         for writer, _ in self.writers.values():
@@ -210,6 +211,7 @@ class Dex1:
             self._sent.clear()
             raise RuntimeError("夹爪反馈中断，已停止发送")
         now = self.clock()
+        targets_rad = {}
         for side in self.sides:
             if side not in desired:
                 self._sent.pop(side, None)
@@ -221,8 +223,10 @@ class Dex1:
             distance = MAX_SPEED * min(.05, max(0., now - stamp))
             target = min(prev + distance, max(prev - distance, desired[side]))
             target = min(q + MAX_LEAD, max(q - MAX_LEAD, target))
-            self.io.send(side, target)
-            self._sent[side] = (target, now)
+            targets_rad[side] = target
+        if targets_rad:
+            self.io.send_batch(targets_rad)
+            self._sent.update({side: (q, now) for side, q in targets_rad.items()})
         return self.snapshot()
 
     def release(self):

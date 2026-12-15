@@ -23,6 +23,7 @@ LOG = logging.getLogger(__name__)
 class Console:
     def __init__(self, device, key, clock=time.monotonic):
         self.device, self.key, self.clock = device, key, clock
+        self.transport = getattr(device.io, "transport", "external")
         self.owner = None
         self.mode = None
         self.selected = ()
@@ -36,11 +37,17 @@ class Console:
         self.reason = reason
         self.device.release()
 
+    @property
+    def blocked(self):
+        return getattr(self.device.io, "blocked", "")
+
     def check(self):
         if self.owner is None:
             return
         feedback = self.device.snapshot()
-        if any(not feedback[s]["online"] for s in self.selected):
+        if self.blocked:
+            self.release(self.blocked)
+        elif any(not feedback[s]["online"] for s in self.selected):
             self.release("反馈中断，请检查设备后重新接管")
         elif self.clock() >= self.deadline:
             self.release("控制超时，已停止发送，请重新接管")
@@ -53,6 +60,10 @@ class Console:
                 raise ValueError("控制码不正确")
             if self.owner is not None:
                 raise ValueError("控制权已被占用")
+            if self.blocked:
+                raise ValueError(self.blocked)
+            if self.transport == "g1d-internal" and msg.get("confirm_internal") is not True:
+                raise ValueError("请确认整机空闲且夹爪周围安全")
             side, mode = msg.get("side"), msg.get("mode")
             if side not in (*SIDES, "both") or mode not in ("manual", "xr"):
                 raise ValueError("控制模式或侧别无效")
@@ -81,6 +92,11 @@ class Console:
         if (op != self.mode or not isinstance(targets, dict) or not targets
                 or not targets.keys() <= set(self.selected)):
             raise ValueError("无效控制请求")
+        if self.transport == "g1d-internal":
+            self.device.io.poll()
+            self.check()
+            if self.owner != client:
+                raise ValueError(self.reason)
         self.device.step(targets)
         self.active = True
         self.deadline = self.clock() + MAX_AGE
@@ -88,6 +104,8 @@ class Console:
     def status(self, client):
         self.check()
         return dict(mine=self.owner == client, occupied=self.owner is not None, mode=self.mode,
+                    transport=self.transport, blocked=self.blocked,
+                    voltage=getattr(self.device.io, "voltage", {}),
                     active=self.active, feedback=self.device.snapshot(), travel=TRAVEL,
                     reason=self.reason, sides=self.selected)
 
@@ -169,7 +187,14 @@ def make_app(console):
     async def watchdog(app):
         async def run():
             while True:
-                await asyncio.sleep(.025)
+                await asyncio.sleep(.02)
+                if console.transport == "g1d-internal":
+                    try:
+                        console.device.io.poll()
+                    except Exception:
+                        console.release("本体 DDS 读取异常，已停止发送")
+                        LOG.exception("G1-D state read failed")
+                        await asyncio.sleep(1)
                 console.check()
         task = asyncio.create_task(run())
         yield
@@ -180,6 +205,13 @@ def make_app(console):
     app.cleanup_ctx.append(watchdog)
     async def diagnostic(request):
         # This indicates presence only. Never open a serial port or start a driver.
+        if console.transport == "g1d-internal":
+            from teleop.robot_control.dex1_internal import MOTORS
+            return web.json_response(dict(transport=console.transport, source="rt/lowstate",
+                                          motors=MOTORS, blocked=console.blocked,
+                                          feedback=console.device.snapshot(), voltage=console.device.io.voltage,
+                                          occupied=console.owner is not None),
+                                     headers={"Cache-Control": "no-store"})
         serial = any(any(Path("/dev").glob(pattern)) for pattern in ("ttyUSB*", "ttyCH343USB*"))
         return web.json_response({"serial_present": serial}, headers={"Cache-Control": "no-store"})
 
@@ -203,6 +235,8 @@ def control_key(path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--interface", default="eth0")
+    parser.add_argument("--transport", choices=("external", "g1d-internal"),
+                        default=os.environ.get("DEX1_TRANSPORT", "external"))
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=18091)
     parser.add_argument("--cert", required=True)
@@ -214,7 +248,11 @@ def main():
     key = control_key(args.control_file)
     from teleop.robot_control.dex1 import init_dds
     init_dds(args.interface)
-    web.run_app(make_app(Console(Dex1(), key)), host=args.host, port=args.port,
+    io = None
+    if args.transport == "g1d-internal":
+        from teleop.robot_control.dex1_internal import InternalDex1
+        io = InternalDex1()
+    web.run_app(make_app(Console(Dex1(io=io), key)), host=args.host, port=args.port,
                 ssl_context=tls, access_log=None, shutdown_timeout=2)
 
 

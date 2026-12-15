@@ -25,9 +25,10 @@ class FakeIO:
     def prepare(self, sides):
         self.prepared = tuple(sides)
 
-    def send(self, side, q):
-        assert side in self.prepared
-        self.commands.append((side, q))
+    def send_batch(self, targets):
+        for side, q in targets.items():
+            assert side in self.prepared
+            self.commands.append((side, q))
 
     def release(self):
         self.prepared = ()

@@ -31,12 +31,15 @@ function release() {
 }
 function refresh() {
   const connected = !!packet, own = mine(), manual = mode() === 'manual';
-  const ready = connected && sides.every(s => !selected(s) || packet.feedback[s].online);
+  const onboard = packet?.transport === 'g1d-internal';
+  $('#confirm').hidden = !onboard || !!own;
+  $('.eyebrow').textContent = onboard ? 'G1-D  /  DEX1-1  ·  本体内接' : 'UNITREE  /  DEX1-1';
+  const ready = connected && !packet.blocked && sides.every(s => !selected(s) || packet.feedback[s].online);
   $('#network').textContent = connected ? '本体已连接' : '正在重连';
   $('#network').classList.toggle('good', connected);
   $('#mode').disabled = $('#side').disabled = $('#code').disabled = !!own;
   $('#release').disabled = !own;
-  $('#claim').disabled = !ready || packet.occupied || !$('#code').value;
+  $('#claim').disabled = !ready || packet.occupied || !$('#code').value || (onboard && !$('#idle').checked);
   $('#claim').hidden = !!own && !manual;
   $('#claim').textContent = own ? '已接管' : '接管控制';
   $('#enterXR').hidden = !own || manual;
@@ -47,6 +50,8 @@ function refresh() {
   notice.className = error || !ready ? 'warn' : own ? 'ok' : '';
   notice.textContent = error || (!connected ? '连接中断，已停发指令。' :
     packet.occupied && !packet.mine ? '其他终端正在控制夹爪，当前仅可查看。' :
+    packet.blocked ? packet.blocked :
+    !ready && onboard ? '所选夹爪没有有效电机反馈，请检查本体状态。' :
     !ready ? (serialPresent === false ? '所选夹爪无反馈，本体未识别到串口。请检查供电、转接板和 Dex1 桥接服务。'
       : '所选夹爪暂无有效反馈。请检查供电、串口和 Dex1 桥接服务。') :
     own ? (packet.active ? '正在发送控制指令' : manual ? '已接管，按住下方按钮控制夹爪。' : '已接管，请在头显中进入 XR。') :
@@ -55,6 +60,10 @@ function refresh() {
     const c = cards[side], s = packet?.feedback[side], online = !!s?.online;
     const fraction = online ? Math.min(1,Math.max(0,s.q / packet.travel)) : .5;
     c.classList.toggle('online',online);
+    const info = c.querySelector('.motor');
+    info.hidden = !onboard;
+    if (onboard) info.textContent = 'rt/lowstate  ·  电机 '+(side==='left'?'31':'33')+
+      (online ? '  ·  '+packet.voltage[side].toFixed(1)+' V' : '');
     c.querySelector('.manual').hidden = !manual;
     c.querySelector('.xr').hidden = manual;
     const badge = c.querySelector('.badge');
@@ -111,10 +120,11 @@ for (const side of sides) {
   }
   $('#cards').append(c);
 }
-$('#side').onchange = $('#mode').onchange = $('#code').oninput = ()=>{error='';refresh();};
+$('#idle').onchange = $('#side').onchange = $('#mode').onchange = $('#code').oninput = ()=>{error='';refresh();};
 $('#claim').onclick = ()=>{
   error='';
-  send({op:'claim', key:$('#code').value, side:$('#side').value, mode:mode()});
+  send({op:'claim', key:$('#code').value, side:$('#side').value, mode:mode(), confirm_internal:$('#idle').checked});
+  $('#idle').checked=false;
   $('#code').value='';
   refresh();
 };
@@ -162,6 +172,14 @@ function connect() {
     const next = JSON.parse(event.data);
     if (next.error) error=next.error;
     if (packet?.mine && !next.mine) {reset(); if(xr) xr.end().catch(()=>{});}
+    if (!packet && next.transport === 'g1d-internal') {
+      $('#side').value = 'left';
+      $('#idle').checked = false;
+      for (const c of Object.values(cards)) {
+        c.querySelector('input').value = '5';
+        c.querySelector('output').textContent = '5%';
+      }
+    }
     packet=next;lastPacket=performance.now();
     refresh();drive();
   };

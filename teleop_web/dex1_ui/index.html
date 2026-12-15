@@ -24,12 +24,14 @@
       <button id="claim" disabled>接管控制</button>
       <button id="enterXR" hidden>进入 XR</button>
     </div>
+    <label class="confirm" hidden id="confirm"><input type="checkbox" id="idle">我已确认整机空闲、机械臂稳定，夹爪行程内无人或障碍物</label>
     <p id="message" role="status">正在读取左右夹爪状态…</p>
   </section>
   <div id="cards"></div>
   <template id="device">
     <section class="device">
       <div class="heading"><div><span class="side"></span><h2></h2></div><span class="badge">等待反馈</span></div>
+      <div class="motor" hidden></div>
       <div class="drawing">
         <svg viewBox="0 0 320 155" aria-hidden="true">
           <g fill="#314559" stroke="#1d2c3d" stroke-width="1.5">
@@ -62,7 +64,7 @@
   <footer>
     <strong>操作说明</strong>
     <p id="guide">滑块只设置目标。按住按钮才会发送指令，松开即停止发送。0% 为闭合，100% 为张开。</p>
-    <p>请先确认夹爪已标定、行程内无人或障碍物。停止发送不保证夹持物不会掉落。此页面仅控制夹爪。</p>
+    <p>请先确认夹爪已标定。停止发送不保证夹持物不会掉落。内接夹爪与整机共用控制通道，请勿同时运行其他控制程序。</p>
   </footer>
 </main>
 </body>
