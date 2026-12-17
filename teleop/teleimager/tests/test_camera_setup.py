@@ -75,6 +75,7 @@ class LatestTests(unittest.TestCase):
         packed = np.array([[[16, 128], [235, 128]]], dtype=np.uint8)
         camera = RealSenseCamera.__new__(RealSenseCamera)
         camera._enable_depth = False
+        camera.unitask_rgbd = None
         camera._yuyv = True
         camera._img_shape = (1, 2)
         camera._ready = threading.Event()
@@ -84,6 +85,14 @@ class LatestTests(unittest.TestCase):
             color.get_data.return_value = view
             camera._update_frame()
             np.testing.assert_array_equal(camera.get_bgr_frame(), cv2.cvtColor(packed, cv2.COLOR_YUV2BGR_YUY2))
+            self.assertIsNone(camera.capture.rgbd)
+
+        # The optional publisher receives the same SDK acquisition as the color frame.
+        camera.unitask_rgbd = Mock()
+        camera._update_frame()
+        frames = camera.pipeline.wait_for_frames.return_value
+        camera.unitask_rgbd.sample.assert_called_once_with(frames, color)
+        self.assertIs(camera.capture.rgbd, camera.unitask_rgbd.sample.return_value)
 
     def test_mjpg_padding_and_truncation(self):
         image = b"\xff\xd8abc\xff\xd9"

@@ -1011,6 +1011,7 @@ class Capture:
     depth: Optional[bytes] = None
     stamp: int = field(default_factory=time.monotonic_ns)
     wall: int = field(default_factory=time.time_ns)
+    rgbd: Optional[tuple] = None
 
     def encoded(self):
         if self.jpeg is None and self.bgr is not None:
@@ -1045,12 +1046,16 @@ class RealSenseCamera(ColorCamera):
         super().__init__(cam_topic, img_shape, fps, enable_zmq, zmq_port, enable_webrtc, webrtc_port, webrtc_codec)
         self._serial_number = serial_number
         self._enable_depth = enable_depth
+        self.unitask_rgbd = None
         try:
             align_to = rs.stream.color
             self.align = rs.align(align_to)
             self.pipeline = rs.pipeline()
             config = rs.config()
             config.enable_device(self._serial_number)
+            if cam_topic == "head_camera" and not enable_depth:
+                from .depth_publisher import configure
+                self.unitask_rgbd = configure(rs, config, cam_topic, serial_number, fps)
 
             # Let OpenCV handle native YUYV on color-only cameras. On Jetson the
             # SDK BGR conversion can take longer than a 1080p frame interval.
@@ -1074,6 +1079,8 @@ class RealSenseCamera(ColorCamera):
                 self.g_depth_scale = depth_sensor.get_depth_scale()
 
             self.intrinsics = profile.get_stream(rs.stream.color).as_video_stream_profile().get_intrinsics()
+            if self.unitask_rgbd:
+                self.unitask_rgbd.start(profile)
             logger_mp.info(str(self))
         except Exception as e:
             if self.pipeline:
@@ -1115,10 +1122,13 @@ class RealSenseCamera(ColorCamera):
         else:
             bgr = image.copy()
         self.capture = Capture(bgr=bgr,
+                               rgbd=self.unitask_rgbd.sample(frames, color) if self.unitask_rgbd else None,
                                depth=np.asanyarray(depth.get_data()).tobytes() if depth else None)
         self._ready.set()
 
     def release(self):
+        if self.unitask_rgbd:
+            self.unitask_rgbd.close()
         pipeline, self.pipeline = self.pipeline, None
         if pipeline is not None:
             pipeline.stop()
@@ -1657,6 +1667,9 @@ class ImageServer:
         jpeg = frame.encoded() if cfg.get("enable_zmq") or name in self._pair_sources else frame.jpeg
         if time.monotonic_ns() - frame.stamp > self._failure_timeout * 1e9:
             return
+        if frame.rgbd:
+            source, stamp, meta, depth = frame.rgbd
+            source.publish(stamp, meta, depth, jpeg)
         if self.console and name in self.console.channels:
             self.console.publish(name, jpeg if jpeg is not None else frame.bgr)
         if name in self._pair_sources:
@@ -1687,6 +1700,8 @@ class ImageServer:
                 camera = self._open_camera(name, target)
                 if channel:
                     self.console.opened(name, camera)
+                    if getattr(camera, "unitask_rgbd", None):
+                        channel.depth_enabled = True
                 if trial:
                     # Never feed trial frames into ZMQ, WebRTC or RGB-D. A failed
                     # attempt leaves cfg unchanged for the next open.
