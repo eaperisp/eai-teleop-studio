@@ -20,6 +20,7 @@ ROLES = {
     "right_wrist_camera": "右腕",
 }
 LOOPBACK = "127.0.0.1"
+RELAY_PORT = 18098
 
 
 class SceneUnavailable(RuntimeError):
@@ -106,34 +107,17 @@ def jpeg(sub, timeout_ms):
     return None
 
 
-def preview_jpeg(frame):
-    """Limit the Wi-Fi cost of the HTTP fallback without changing the capture feed."""
-    try:
-        import cv2
-        import numpy as np
-    except ImportError:
-        # A minimal Web-only installation can still relay the original JPEG.
-        return frame
-
-    pixels = cv2.imdecode(np.frombuffer(frame, np.uint8), cv2.IMREAD_COLOR)
-    if pixels is None or pixels.shape[1] <= 640:
-        return frame
-    h, w = pixels.shape[:2]
-    small = cv2.resize(pixels, (640, max(1, round(h * 640 / w))), interpolation=cv2.INTER_AREA)
-    ok, encoded = cv2.imencode(".jpg", small, [cv2.IMWRITE_JPEG_QUALITY, 65])
-    return encoded.tobytes() if ok else frame
-
-
 class Scene:
     def __init__(self, scheme):
         self.scheme = scheme
+        self.relay = os.getenv("TELEOP_SCENE_RELAY") == "1"
         self._lock = threading.Lock()
         self._updated = 0
         self._inventory = None
 
-    def _request(self, port, path, payload=None, agent=""):
-        timeout = 32 if payload else 0.65
-        if self.scheme == "https":
+    def _request(self, port, path, payload=None, agent="", *, relay=False):
+        timeout = (6 if relay else 32) if payload else 0.65
+        if not relay and self.scheme == "https":
             # The box's own camera certificate may be self-signed. Destination is fixed.
             conn = http.client.HTTPSConnection(LOOPBACK, port, timeout=timeout,
                                                context=ssl._create_unverified_context())
@@ -159,16 +143,19 @@ class Scene:
 
     def _probe(self, camera):
         ready = False
+        source_fps = None
         if camera["webrtc_port"]:
             try:
-                ready = self._request(camera["webrtc_port"], "/healthz").get("ready") is True
+                health = self._request(camera["webrtc_port"], "/healthz")
+                ready = health.get("ready") is True
+                source_fps = health.get("source_fps") if ready else None
             except SceneUnavailable:
                 pass
         online = ready
         if not ready and camera["zmq_port"]:
             with subscriber(camera["zmq_port"]) as sub:
                 online = jpeg(sub, 800) is not None
-        return dict(camera, online=online, webrtc_ready=ready)
+        return dict(camera, online=online, webrtc_ready=ready, source_fps=source_fps)
 
     def inventory(self, refresh=False):
         with self._lock:
@@ -196,11 +183,20 @@ class Scene:
             raise ValueError("无效的 WebRTC 请求")
         if codec not in ("h264", "vp8"):
             raise ValueError("不支持的视频编码")
-        port = self.stream_port(name, "webrtc")
-        preview = "grid" if payload.get("preview") == "grid" else "single"
-        answer = self._request(port, "/offer", {
-            "type": "offer", "sdp": sdp, "codec": codec, "preview": preview,
-        }, agent)
+        camera = next((item for item in self.inventory() if item["name"] == name), None)
+        if not camera or not camera["webrtc_port"]:
+            raise SceneUnavailable("该相机没有启用 WebRTC。")
+        # Both layouts request the same stream. Older Teleimager builds use
+        # "single" to select LAN-only ICE and native resolution.
+        offer = {"type": "offer", "sdp": sdp, "codec": codec, "preview": "single"}
+        answer = None
+        if self.relay and camera["zmq_port"]:
+            try:
+                answer = self._request(RELAY_PORT, f"/offer/{name}", offer, agent, relay=True)
+            except SceneUnavailable:
+                pass
+        if answer is None:
+            answer = self._request(camera["webrtc_port"], "/offer", offer, agent)
         if answer.get("type") != "answer" or not isinstance(answer.get("sdp"), str):
             raise SceneUnavailable("未收到有效的视频协商响应")
         return {"type": "answer", "sdp": answer["sdp"]}
@@ -223,14 +219,10 @@ class Scene:
                 handler.send_header("Connection", "close")
                 handler.end_headers()
                 while frame:
-                    started = time.monotonic()
-                    frame = preview_jpeg(frame)
                     handler.wfile.write(
                         f"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: {len(frame)}\r\n\r\n".encode()
                         + frame + b"\r\n"
                     )
-                    # Wait before reading so the subscriber always supplies the latest frame.
-                    time.sleep(max(0, 1 / 12 - (time.monotonic() - started)))
                     frame = jpeg(sub, 3000)
             except OSError:
                 # Switching views, a slow viewer or closing a tab ends just this subscription.

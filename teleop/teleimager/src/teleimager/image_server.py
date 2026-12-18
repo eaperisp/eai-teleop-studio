@@ -16,6 +16,7 @@ logger_mp = logging_mp.getLogger(__name__)
 logger_mp.setLevel(logging_mp.INFO)
 import os
 import argparse
+from collections import deque
 from dataclasses import dataclass, field
 from .modes import ModeStore, mode_settings, verify_frame
 import re
@@ -288,6 +289,7 @@ function start() {
         return;
     }
     var config = {
+        iceServers: [],
         sdpSemantics: 'unified-plan'
     };
 
@@ -408,35 +410,6 @@ class BGRArrayVideoStreamTrack(MediaStreamTrack):
         self._queue.put_nowait(video_frame)
 
 
-class GridPreviewTrack(MediaStreamTrack):
-    """Scale a single viewer's unbuffered relay without touching the original feed."""
-    kind = "video"
-
-    def __init__(self, source):
-        super().__init__()
-        self.source = source
-        self.next_frame = 0.0
-        self.scaler = av.video.reformatter.VideoReformatter()
-
-    async def recv(self):
-        # Wait before pulling from the relay. It replaces frames while we wait.
-        wait = self.next_frame - time.monotonic()
-        if wait > 0:
-            await asyncio.sleep(wait)
-        frame = await self.source.recv()
-        self.next_frame = time.monotonic() + 1 / 15
-        if frame.width <= 640:
-            return frame
-        height = max(2, round(frame.height * 320 / frame.width) * 2)
-        preview = self.scaler.reformat(frame, width=640, height=height, format="yuv420p")
-        preview.pts, preview.time_base = frame.pts, frame.time_base
-        return preview
-
-    def stop(self):
-        self.source.stop()
-        super().stop()
-
-
 class WebRTC_PublisherThread(threading.Thread):
     """
     Runs aiohttp + aiortc in a separate THREAD (not Process).
@@ -454,6 +427,7 @@ class WebRTC_PublisherThread(threading.Thread):
         self._stop_event = threading.Event()
         self._frame_queue = LatestQueue()
         self._last_frame = 0.0
+        self._source_times = deque(maxlen=240)
         self._error = None
 
         self._bgr_track: Optional[BGRArrayVideoStreamTrack] = None
@@ -471,9 +445,15 @@ class WebRTC_PublisherThread(threading.Thread):
         self._app.router.add_options("/offer", self._options)
 
     async def _health(self, request):
-        age = time.monotonic() - self._last_frame
+        now = time.monotonic()
+        age = now - self._last_frame
         fresh = bool(self._last_frame and age < 2.0)
-        return web.json_response({"ready": fresh, "age_ms": round(age * 1000) if self._last_frame else None},
+        stamps = [t for t in self._source_times if now - t <= 2.0]
+        rate = None
+        if len(stamps) > 1 and stamps[-1] - stamps[0] >= 0.5:
+            rate = round((len(stamps) - 1) / (stamps[-1] - stamps[0]), 1)
+        return web.json_response({"ready": fresh, "source_fps": rate,
+                                  "age_ms": round(age * 1000) if self._last_frame else None},
                                  status=200 if fresh else 503)
 
     async def _index(self, request: web.Request) -> web.Response:
@@ -510,11 +490,8 @@ class WebRTC_PublisherThread(threading.Thread):
         agent = getattr(request, "headers", {}).get("User-Agent", "")
         if agent:
             params = _browser_offer(params, agent)
-        # The H2 LAN preview can connect directly without waiting for public STUN.
-        if params.get("preview") in ("grid", "single"):
-            pc = RTCPeerConnection(RTCConfiguration(iceServers=[]))
-        else:
-            pc = RTCPeerConnection()
+        # Camera pages and LAN previews both use host candidates, without public STUN.
+        pc = RTCPeerConnection(RTCConfiguration(iceServers=[]))
         self._pcs.add(pc)
         started = asyncio.get_running_loop().time()
         logger_mp.info(f"[WebRTC] Offer on port {self._port} from {getattr(request, 'remote', 'unknown')}; mDNS={'.local' in params['sdp']}")
@@ -546,8 +523,6 @@ class WebRTC_PublisherThread(threading.Thread):
         if self._bgr_track and self._relay:
             try:
                 relayed_track = self._relay.subscribe(self._bgr_track, buffered=False)
-                if params.get("preview") == "grid":
-                    relayed_track = GridPreviewTrack(relayed_track)
                 transceiver = pc.addTransceiver(relayed_track, direction="sendonly")
                 capabilities = RTCRtpSender.getCapabilities("video")
                 pref = (params.get("codec") or self._codec_pref or "h264").lower()
@@ -618,6 +593,7 @@ class WebRTC_PublisherThread(threading.Thread):
                 try:
                     stamp, frame = self._frame_queue.get_nowait()
                     self._last_frame = stamp
+                    self._source_times.append(stamp)
                     if self._pcs and time.monotonic() - stamp < 2.0:
                         if isinstance(frame, bytes):
                             frame = cv2.imdecode(np.frombuffer(frame, np.uint8), cv2.IMREAD_COLOR)

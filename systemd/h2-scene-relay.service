@@ -1,0 +1,20 @@
+[Unit]
+Description=H2 local Teleimager ZMQ to WebRTC preview
+After=network.target teleimager-camera-capture.service
+
+[Service]
+Type=simple
+User=robot
+Group=robot
+WorkingDirectory=@PROJECT_ROOT@
+Environment=PYTHONNOUSERSITE=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=OPENBLAS_NUM_THREADS=1
+ExecStart=/home/robot/miniconda3/envs/teleimager/bin/python -m teleop_web.scene_relay
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=8
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

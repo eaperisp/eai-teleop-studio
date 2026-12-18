@@ -8,6 +8,7 @@ SERVICES=(
   "xr-teleop-web.service"
   "hand-web.service"
   "teleimager-camera-capture.service"
+  "h2-scene-relay.service"
   "robot-sync-tool.service"
   "h2-switch-flip-api.service"
 )

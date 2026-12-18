@@ -38,7 +38,7 @@ const LiveVideo = (() => {
     return result;
   }
 
-  async function negotiate(pc, endpoint, preferred, signal, preview) {
+  async function negotiate(pc, endpoint, preferred, signal) {
     pc.addTransceiver("video", {direction: "recvonly"});
     await pc.setLocalDescription(await pc.createOffer());
     if (pc.iceGatheringState !== "complete" && !signal.aborted) {
@@ -57,7 +57,7 @@ const LiveVideo = (() => {
     const codec = h264 && (!vp8 || preferred?.toLowerCase() !== "vp8") ? "h264" : "vp8";
     const response = await fetch(endpoint + "/webrtc/offer", {
       method: "POST", signal, cache: "no-store", headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({type, sdp, codec, preview}),
+      body: JSON.stringify({type, sdp, codec}),
     });
     if (!response.ok) throw new Error("视频协商失败（" + response.status + "）");
     const answer = await response.json();
@@ -65,7 +65,7 @@ const LiveVideo = (() => {
   }
 
   // Resolves on stop, rejects on failure so the caller can switch just this camera to JPEG.
-  async function receive(image, endpoint, preferred, signal, onFrame, preview) {
+  async function receive(image, endpoint, preferred, signal, onFrame) {
     if (signal.aborted) return;
     if (!globalThis.RTCPeerConnection) throw new Error("浏览器不支持 WebRTC");
     const pc = new RTCPeerConnection({iceServers: []});
@@ -117,7 +117,7 @@ const LiveVideo = (() => {
           timer = setInterval(tick, 1000);
           tick();
         };
-        negotiate(pc, endpoint, preferred, session.signal, preview).catch(reject);
+        negotiate(pc, endpoint, preferred, session.signal).catch(reject);
       });
     } finally {
       session.abort();

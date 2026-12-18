@@ -20,6 +20,24 @@ def rgb(**changes):
 
 
 class CameraTests(unittest.TestCase):
+    def test_loopback_relay_then_native_offer_on_failure(self):
+        client = scene.Scene("https")
+        client.relay = True
+        rows = list(scene.sources({"head_camera": rgb()}, {}))
+        answer = {"type": "answer", "sdp": "v=0"}
+        payload = {"type": "offer", "sdp": "v=0", "preview": "grid", "port": 4321}
+        with patch.object(client, "inventory", return_value=rows), \
+                patch.object(client, "_request", return_value=answer) as proxy:
+            self.assertEqual(client.offer("head_camera", payload, ""), answer)
+            proxy.assert_called_once()
+            self.assertEqual(proxy.call_args.args[:2], (scene.RELAY_PORT, "/offer/head_camera"))
+            self.assertTrue(proxy.call_args.kwargs["relay"])
+            self.assertNotIn("port", proxy.call_args.args[2])
+            proxy.side_effect = [scene.SceneUnavailable(), answer]
+            self.assertEqual(client.offer("head_camera", payload, ""), answer)
+            self.assertEqual(proxy.call_args.args[:2], (60001, "/offer"))
+            self.assertEqual(proxy.call_args.args[2]["preview"], "single")
+
     def test_configured_colors_only_and_linked_depth(self):
         cfg = {
             "head_camera": rgb(serial_number="usb-head"),
@@ -67,23 +85,6 @@ class CameraTests(unittest.TestCase):
             self.assertFalse(first["webrtc_ready"])
             self.assertFalse(client._probe(camera)["online"])
 
-    def test_preview_reduces_only_large_jpegs(self):
-        try:
-            import cv2
-            import numpy as np
-        except ImportError:
-            self.skipTest("requires the teleop OpenCV environment")
-        for w, h in [(1920, 1080), (1280, 960), (320, 240)]:
-            with self.subTest(width=w):
-                frame = cv2.imencode(".jpg", np.zeros((h, w, 3), np.uint8))[1].tobytes()
-                scaled = scene.preview_jpeg(frame)
-                if w <= 640:
-                    self.assertEqual(scaled, frame)
-                else:
-                    self.assertLess(len(scaled), len(frame))
-                    image = cv2.imdecode(np.frombuffer(scaled, np.uint8), cv2.IMREAD_COLOR)
-                    self.assertEqual(image.shape[:2], (round(h * 640 / w), 640))
-
     @patch("teleop_web.scene.subscriber")
     def test_mjpeg_stops_when_frames_stop(self, subscriber):
         client = scene.Scene("https")
@@ -101,6 +102,7 @@ class CameraTests(unittest.TestCase):
 class SceneHttpTests(unittest.TestCase):
     def setUp(self):
         self.client = scene.Scene("http")
+        self.client.relay = False
         manager = SimpleNamespace(scene=self.client, logger=MagicMock())
         handler = type("TestSceneHandler", (AppHandler,), {"manager": manager})
         httpd = ThreadingHTTPServer(("127.0.0.1", 0), handler)
@@ -138,7 +140,7 @@ class SceneHttpTests(unittest.TestCase):
             self.assertNotIn("port", proxy.call_args.args[2])
             self.assertEqual(proxy.call_args.args[2]["preview"], "single")
             self.assertEqual(post("head_camera", type="offer", sdp="v=0", preview="grid"), answer)
-            self.assertEqual(proxy.call_args.args[2]["preview"], "grid")
+            self.assertEqual(proxy.call_args.args[2]["preview"], "single")
             proxy.reset_mock()
             for name, kind, code in (("other", "offer", 502), ("head_camera", "answer", 400)):
                 with self.assertRaises(HTTPError) as raised:

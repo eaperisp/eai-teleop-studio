@@ -9,7 +9,7 @@
   <link rel="stylesheet" href="/device.css?v=20260713-device-clean">
   <link rel="stylesheet" href="/motor-telemetry.css">
   <link rel="stylesheet" href="/camera-manager.css?v=20261218">
-  <link rel="stylesheet" href="/h2.css">
+  <link rel="stylesheet" href="/h2.css?v=h2-relay">
 </head>
 <body>
   <aside class="sidebar" id="workspaceMenu">
@@ -78,7 +78,7 @@
           </dl>
           <div class="scene-settings">
             <dl class="scene-specs">
-              <div><dt>分辨率</dt><dd data-spec="resolution"></dd></div>
+              <div><dt>采集分辨率</dt><dd data-spec="resolution"></dd></div>
               <div><dt>设定帧率</dt><dd data-spec="fps"></dd></div>
             </dl>
             <button class="primary" type="button" data-manage-cameras>在 H2 相机管理中调整参数 →</button>
@@ -112,8 +112,12 @@
           </div>
           <dl class="scene-metrics">
             <div><dt>画面分辨率</dt><dd data-metric="size">—</dd></div>
+            <div title="盒子上的视频源最近 2 秒实际输出帧率"><dt>源帧率</dt><dd data-metric="source">—</dd></div>
+            <div><dt>接收帧率</dt><dd data-metric="received">—</dd></div>
             <div><dt>播放帧率</dt><dd data-metric="playing">—</dd></div>
+            <div><dt>接收码率</dt><dd data-metric="mbps">—</dd></div>
             <div><dt>网络往返</dt><dd data-metric="rtt">—</dd></div>
+            <div><dt>网络丢包率</dt><dd data-metric="lost">—</dd></div>
             <div><dt>播放丢帧率</dt><dd data-metric="dropped">—</dd></div>
           </dl>
         </article>
@@ -598,7 +602,7 @@
   <script src="/app.js?v=h2-scene" defer></script>
   <script src="/motor-telemetry.js" defer></script>
   <script src="/camera-manager.js?v=20261218" defer></script>
-  <script src="/live-video.js" defer></script>
-  <script src="/scene.js" defer></script>
+  <script src="/live-video.js?v=h2-relay" defer></script>
+  <script src="/scene.js?v=h2-relay" defer></script>
 </body>
 </html>

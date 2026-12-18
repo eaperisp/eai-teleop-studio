@@ -49,6 +49,10 @@
     placeholder.hidden = !message;
     placeholder.textContent = message;
     card.metrics.size.textContent = size(stats.width, stats.height);
+    card.metrics.source.textContent = fps(camera.source_fps);
+    card.metrics.received.textContent = fps(stats.received);
+    card.metrics.mbps.textContent = number(stats.mbps, ' Mb/s', 2);
+    card.metrics.lost.textContent = percent(stats.lost);
     card.metrics.playing.textContent = fps(stats.playing);
     card.metrics.rtt.textContent = number(stats.rtt, ' ms');
     card.metrics.dropped.textContent = percent(stats.dropped);
@@ -150,7 +154,7 @@
         try {
           await LiveVideo.receive(image, url, camera.codec, signal, stats => {
             if (!signal.aborted) update(card, 'WebRTC' + (stats.codec ? ' · ' + stats.codec : ''), '', stats);
-          }, card.preview);
+          });
         } catch (e) { error = e; }
       }
       if (!signal.aborted && camera.zmq_port) {
@@ -163,12 +167,12 @@
     }
   }
 
-  function createCard(camera, key, preview) {
+  function createCard(camera, key) {
     const el = q('#scene-feed-template').content.firstElementChild.cloneNode(true);
     const image = el.querySelector('img');
     image.alt = label(camera) + '现场画面';
     const metrics = Object.fromEntries([...el.querySelectorAll('[data-metric]')].map(x => [x.dataset.metric, x]));
-    const card = {el, camera, key, preview, metrics, image, controller: new AbortController()};
+    const card = {el, camera, key, metrics, image, controller: new AbortController()};
     const name = el.querySelector('.scene-name');
     name.textContent = label(camera);
     name.title = '切换至单路预览';
@@ -222,12 +226,16 @@
     const active = all ? cameras : cameras.filter(c => c.name === selected);
     for (const name of cards.keys()) if (!active.some(c => c.name === name)) removeCard(name);
     q('#scene-camera').classList.toggle('many', active.length > 2);
-    const preview = all ? 'grid' : 'single';
     active.forEach((camera, i) => {
-      const key = JSON.stringify([camera, preview]);
+      // A rate sample and a layout change must never trigger another ICE negotiation.
+      const {source_fps, ...identity} = camera;
+      const key = JSON.stringify(identity);
       if (cards.has(camera.name) && cards.get(camera.name).key !== key) removeCard(camera.name);
-      if (!cards.has(camera.name)) createCard(camera, key, preview);
-      cards.get(camera.name).el.style.order = i;
+      if (!cards.has(camera.name)) createCard(camera, key);
+      const card = cards.get(camera.name);
+      card.camera = camera;
+      card.metrics.source.textContent = fps(source_fps);
+      card.el.style.order = i;
     });
     if (!all) showParams(active[0], cards.get(selected).stats);
   }
@@ -268,9 +276,10 @@
       if (!cameras.some(c => c.name === selected)) selected = (cameras.find(c => c.online) || cameras[0]).name;
       const select = q('#scene-select');
       const options = cameras.map(c => new Option(label(c) + (c.online ? '' : ' · 离线'), c.name));
-      if (JSON.stringify(cameras) !== select.dataset.key) {
+      const optionKey = JSON.stringify(cameras.map(({name, label, online}) => [name, label, online]));
+      if (optionKey !== select.dataset.key) {
         select.replaceChildren(...options);
-        select.dataset.key = JSON.stringify(cameras);
+        select.dataset.key = optionKey;
       }
       if (force) clearCards();
       render();

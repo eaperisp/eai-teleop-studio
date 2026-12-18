@@ -1,0 +1,131 @@
+"""H2 LAN preview relay. Run with the Teleimager interpreter, not the robot SDK."""
+from __future__ import annotations
+
+import asyncio
+import fractions
+import logging
+import time
+
+import av
+import zmq
+import zmq.asyncio
+from aiohttp import web
+from aiortc import MediaStreamTrack, RTCConfiguration, RTCPeerConnection, RTCRtpSender, RTCSessionDescription
+from aiortc.mediastreams import MediaStreamError
+
+from .scene import LOOPBACK, RELAY_PORT, SceneUnavailable, _config, sources
+
+LOG = logging.getLogger(__name__)
+
+
+class CameraTrack(MediaStreamTrack):
+    """Each viewer has one latest-only JPEG subscription. No camera device is opened."""
+    kind = "video"
+
+    def __init__(self, port):
+        super().__init__()
+        self.decoder = av.CodecContext.create("mjpeg", "r")
+        self.sub = zmq.asyncio.Context.instance().socket(zmq.SUB)
+        self.sub.linger = 0
+        self.sub.setsockopt(zmq.CONFLATE, 1)
+        self.sub.setsockopt(zmq.SUBSCRIBE, b"")
+        self.sub.connect(f"tcp://{LOOPBACK}:{port}")
+        self.started = time.monotonic_ns()
+
+    def decode(self, data):
+        frame, = self.decoder.decode(av.Packet(data))
+        return frame.reformat(format="yuv420p")
+
+    async def recv(self):
+        if self.readyState != "live":
+            raise MediaStreamError
+        try:
+            # Pull only when the sender is ready. The SUB socket discards older frames.
+            data = await asyncio.wait_for(self.sub.recv(), timeout=3)
+            stamp = time.monotonic_ns() - self.started
+            frame = await asyncio.to_thread(self.decode, data)
+        except (asyncio.TimeoutError, zmq.ZMQError, ValueError, av.error.FFmpegError) as exc:
+            self.stop()
+            raise MediaStreamError from exc
+        frame.pts = stamp * 90000 // 1_000_000_000
+        frame.time_base = fractions.Fraction(1, 90000)
+        return frame
+
+    def stop(self):
+        if not self.sub.closed:
+            self.sub.close()
+        super().stop()
+
+
+def camera_port(name):
+    # Resolve identifiers again here. Neither the HTTP body nor a browser chooses a port.
+    for item in sources(_config(), {}):
+        if item["name"] == name and item["zmq_port"]:
+            return item["zmq_port"]
+    raise SceneUnavailable("No local JPEG source")
+
+
+class Relay:
+    def __init__(self):
+        self.peers = set()
+
+    async def close(self, app):
+        await asyncio.gather(*(pc.close() for pc in tuple(self.peers)))
+
+    async def offer(self, request):
+        payload = await request.json()
+        if not isinstance(payload, dict) or payload.get("type") != "offer" or not isinstance(payload.get("sdp"), str):
+            raise web.HTTPBadRequest()
+        codec = payload.get("codec", "h264")
+        if codec not in ("h264", "vp8"):
+            raise web.HTTPBadRequest()
+        try:
+            port = await asyncio.to_thread(camera_port, request.match_info["name"])
+        except SceneUnavailable:
+            raise web.HTTPServiceUnavailable() from None
+        if len(self.peers) >= 12:
+            raise web.HTTPServiceUnavailable()
+
+        pc = RTCPeerConnection(RTCConfiguration(iceServers=[]))
+        self.peers.add(pc)
+        loop = asyncio.get_running_loop()
+        deadline = loop.call_later(18, lambda: asyncio.create_task(pc.close()))
+        track = CameraTrack(port)
+
+        @pc.on("connectionstatechange")
+        async def state_changed():
+            if pc.connectionState == "failed":
+                await pc.close()
+            if pc.connectionState in ("connected", "closed"):
+                deadline.cancel()
+            if pc.connectionState == "closed":
+                track.stop()
+                self.peers.discard(pc)
+
+        try:
+            sender = pc.addTransceiver(track, direction="sendonly")
+            capabilities = RTCRtpSender.getCapabilities("video")
+            sender.setCodecPreferences([c for c in capabilities.codecs if c.mimeType.lower() == "video/" + codec])
+            await pc.setRemoteDescription(RTCSessionDescription(sdp=payload["sdp"], type="offer"))
+            await pc.setLocalDescription(await pc.createAnswer())
+            return web.json_response({"type": "answer", "sdp": pc.localDescription.sdp},
+                                     headers={"Cache-Control": "no-store"})
+        except asyncio.CancelledError:
+            await pc.close()
+            raise
+        except Exception as exc:
+            await pc.close()
+            LOG.warning("Preview connection failed for %s (%s)", request.match_info["name"], type(exc).__name__)
+            raise web.HTTPBadRequest() from None
+
+
+def make_app():
+    app = web.Application(client_max_size=131072)
+    relay = Relay()
+    app.router.add_post("/offer/{name}", relay.offer)
+    app.on_shutdown.append(relay.close)
+    return app
+
+
+if __name__ == "__main__":
+    web.run_app(make_app(), host=LOOPBACK, port=RELAY_PORT, access_log=None, shutdown_timeout=3)

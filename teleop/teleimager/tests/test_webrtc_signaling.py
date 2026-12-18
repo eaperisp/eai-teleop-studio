@@ -25,7 +25,7 @@ class SignalingTests(unittest.IsolatedAsyncioTestCase):
         self.pc = object()
         self.factory = Mock(return_value=self.pc)
         namespace = dict(web=web, asyncio=asyncio, errno=errno, traceback=traceback,
-                         RTCPeerConnection=self.factory, logger_mp=Mock())
+                         RTCPeerConnection=self.factory, RTCConfiguration=dict, logger_mp=Mock())
         exec(compile(ast.Module(body=[offer_method], type_ignores=[]), str(SOURCE), "exec"), namespace)
         self.offer = namespace["_offer"]
         self.server = SimpleNamespace(_pcs=set(), _port=60001,
@@ -36,6 +36,7 @@ class SignalingTests(unittest.IsolatedAsyncioTestCase):
         answer = web.json_response({"type": "answer", "sdp": "v=0"})
         self.server._create_answer.return_value = answer
         self.assertIs(await self.offer(self.server, self.request), answer)
+        self.factory.assert_called_once_with({"iceServers": []})
         self.server._cleanup_pc.assert_not_called()
 
     async def test_invalid_json_is_400_without_peer(self):
