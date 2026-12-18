@@ -3,39 +3,122 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>遥操数采平台</title>
+  <title>Teleop Studio · H2 数据采集平台</title>
+  <meta name="theme-color" content="#f6f7fa">
   <link rel="stylesheet" href="/styles.css?v=20260903-debug-layout-3">
   <link rel="stylesheet" href="/device.css?v=20260713-device-clean">
   <link rel="stylesheet" href="/motor-telemetry.css">
   <link rel="stylesheet" href="/camera-manager.css?v=20261218">
+  <link rel="stylesheet" href="/h2.css">
 </head>
 <body>
-  <aside class="sidebar">
-    <div class="logo"><span class="robot-icon">XR</span><strong>数据采集平台</strong></div>
-    <nav>
-      <button class="nav-item active" data-view="devices" title="设备管理"><span>⚙</span>设备管理</button>
-      <div class="nav-group"><span>⌁</span>设备调试</div>
-      <button class="nav-item sub" data-view="motorDebug" title="电机调试助手"><span>◉</span>电机调试助手</button>
-      <a class="nav-item sub" id="dex1Link" target="_blank" rel="noopener" style="text-decoration:none"><span>Ⅱ</span>Dex1 夹爪控制 ↗</a>
-      <button class="nav-item sub" data-view="handDebug" title="灵巧手调试助手"><span>◇</span>灵巧手调试助手</button>
-      <button class="nav-item sub" data-view="cameraManager" title="H2 相机管理"><span>◎</span>H2 相机管理</button>
-      <div class="nav-group"><span>▦</span>数据管理</div>
-      <button class="nav-item sub" data-view="tasks" title="数据采集"><span>●</span>数据采集</button>
-      <button class="nav-item sub" data-view="dataList" title="数据列表"><span>▤</span>数据列表</button>
-      <button class="nav-item sub" data-view="processing" title="数据处理"><span>▣</span>数据处理</button>
-      <button class="nav-item sub" data-view="training" title="训练数据集"><span>▣</span>训练数据集</button>
-      <button class="nav-item sub" data-view="oss" title="OSS 传输"><span>⇄</span>OSS 传输</button>
+  <aside class="sidebar" id="workspaceMenu">
+    <div class="h2-brand">
+      <span class="h2-mark" aria-hidden="true"></span>
+      <div>Teleop <b>Studio</b><small>H2 数据采集平台</small></div>
+    </div>
+    <nav aria-label="工作区">
+      <div class="h2-group">工作台</div>
+      <button type="button" class="nav-item" data-view="devices" title="设备管理"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round"><rect x="3" y="3" width="18" height="14" rx="3"/><path d="M8 21h8M12 17v4M7 8h10M7 12h5"/></svg>设备管理</button>
+      <button type="button" class="nav-item" data-view="scene" title="现场画面"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round"><rect x="2.5" y="4.5" width="19" height="15" rx="3"/><path d="m10 9 5 3-5 3z" fill="currentColor"/></svg>现场画面</button>
+      <div class="h2-group">设备调试</div>
+      <button type="button" class="nav-item" data-view="motorDebug" title="电机调试助手"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2"/></svg>电机调试助手</button>
+      <a class="nav-item" id="dex1Link" target="_blank" rel="noopener" title="Dex1 夹爪控制"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round"><path d="M8 3H5v10l4 4h6l4-4V3h-3M5 9h3m8 0h3M9 17v4h6v-4"/></svg>Dex1 夹爪控制<span aria-hidden="true">↗</span></a>
+      <button type="button" class="nav-item" data-view="handDebug" title="灵巧手调试助手"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round"><path d="M8 12V5a1.5 1.5 0 0 1 3 0v5-7a1.5 1.5 0 0 1 3 0v7-5a1.5 1.5 0 0 1 3 0v6-3a1.5 1.5 0 0 1 3 0v7a7 7 0 0 1-7 7c-3 0-5-1-7-4l-3-5c-1-2 1-3 3-2l2 2z"/></svg>灵巧手调试助手</button>
+      <button type="button" class="nav-item" data-view="cameraManager" title="H2 相机管理"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round"><rect x="3" y="6" width="13" height="12" rx="2"/><path d="m16 10 5-3v10l-5-3"/></svg>H2 相机管理</button>
+      <div class="h2-group">数据管理</div>
+      <button type="button" class="nav-item" data-view="tasks" title="数据采集"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3" fill="currentColor"/></svg>数据采集</button>
+      <button type="button" class="nav-item" data-view="dataList" title="数据列表"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round"><path d="M8 6h13M8 12h13M8 18h13M3 6h.8M3 12h.8M3 18h.8"/></svg>数据列表</button>
+      <button type="button" class="nav-item" data-view="processing" title="数据处理"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round"><path d="M3 6h4m4 0h10M3 12h11m4 0h3M3 18h4m4 0h10"/><circle cx="9" cy="6" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="9" cy="18" r="2"/></svg>数据处理</button>
     </nav>
+    <div class="h2-runtime"><span id="currentRuntime">当前无运行任务</span></div>
   </aside>
-  <button id="sidebarToggle" class="sidebar-toggle" type="button" aria-label="收起菜单" title="收起菜单"><span></span></button>
-
-  <header class="topbar">
-    <span id="currentRuntime">当前无运行任务</span>
-    <div class="user"><span>admin</span><b>A</b></div>
-  </header>
+  <button id="sidebarToggle" class="sidebar-toggle" type="button" aria-controls="workspaceMenu" aria-label="收起菜单" title="收起菜单"><span></span></button>
 
   <main class="content">
     <div id="notice" class="notice" role="status"></div>
+
+    <section id="sceneView" class="view" aria-labelledby="scene-title">
+      <header class="page-title scene-heading">
+        <h1 id="scene-title">现场画面</h1>
+        <div class="scene-actions">
+          <span id="scene-feedback" role="status"></span>
+          <button class="plain" type="button" id="scene-refresh">
+            <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M20 11a8 8 0 1 0-2 6M20 5v6h-6"/></svg>重新检测
+          </button>
+          <div class="scene-switch" role="group" aria-label="预览布局">
+            <button type="button" id="scene-single" aria-pressed="true">单路预览</button>
+            <button type="button" id="scene-multi" aria-pressed="false" disabled>多路同看</button>
+          </div>
+        </div>
+      </header>
+      <div class="scene-empty" id="scene-empty">
+        <svg width="38" height="38" viewBox="0 0 24 24" aria-hidden="true" stroke="currentColor" stroke-width="1.45" fill="none" stroke-linejoin="round"><rect x="2" y="5" width="14" height="14" rx="3"/><path d="m16 10 6-3v10l-6-3"/></svg>
+        <h2 id="scene-message" role="status">正在检测相机…</h2>
+        <p id="scene-help"></p>
+        <button class="plain" type="button" data-manage-cameras hidden>打开 H2 相机管理</button>
+      </div>
+      <div class="scene-layout" id="scene-layout" hidden>
+        <div class="scene-main">
+          <div class="scene-picker">
+            <label for="scene-select">选择相机</label>
+            <select id="scene-select"></select>
+            <strong id="scene-grid-title" hidden>全部相机</strong>
+            <span id="scene-count" role="status"></span>
+          </div>
+          <div id="scene-camera" class="scene-camera-grid"></div>
+        </div>
+        <aside class="scene-params">
+          <h2><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round"><path d="M3 6h4m4 0h10M3 12h11m4 0h3M3 18h4m4 0h10"/><circle cx="9" cy="6" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="9" cy="18" r="2"/></svg>相机参数</h2>
+          <dl class="scene-specs">
+            <div><dt>安装位置</dt><dd data-spec="position"></dd></div>
+            <div><dt>成像类型</dt><dd data-spec="imaging"></dd></div>
+            <div><dt>型号</dt><dd data-spec="model"></dd></div>
+            <div><dt>序列号</dt><dd data-spec="serial"></dd></div>
+          </dl>
+          <div class="scene-settings">
+            <dl class="scene-specs">
+              <div><dt>分辨率</dt><dd data-spec="resolution"></dd></div>
+              <div><dt>设定帧率</dt><dd data-spec="fps"></dd></div>
+            </dl>
+            <button class="primary" type="button" data-manage-cameras>在 H2 相机管理中调整参数 →</button>
+            <p>重启相机服务会短暂停流，请在采集结束后调整。</p>
+          </div>
+          <details class="scene-transport">
+            <summary>驱动与传输</summary>
+            <dl class="scene-specs">
+              <div><dt>采集驱动</dt><dd data-spec="driver"></dd></div>
+              <div><dt>图像格式</dt><dd data-spec="format"></dd></div>
+              <div><dt>预览来源</dt><dd data-spec="source"></dd></div>
+              <div><dt>接收帧率</dt><dd data-spec="received"></dd></div>
+              <div><dt>接收码率</dt><dd data-spec="mbps"></dd></div>
+              <div><dt>网络往返时间</dt><dd data-spec="rtt"></dd></div>
+              <div><dt>播放丢帧率</dt><dd data-spec="dropped"></dd></div>
+              <div><dt>网络丢包率</dt><dd data-spec="lost"></dd></div>
+            </dl>
+          </details>
+        </aside>
+      </div>
+      <template id="scene-feed-template">
+        <article class="scene-feed">
+          <button class="scene-name" type="button"></button>
+          <div class="scene-viewport">
+            <img alt="" class="scene-image" hidden>
+            <div class="scene-placeholder"></div>
+            <span class="scene-status"></span>
+            <button type="button" class="scene-fullscreen" aria-label="全屏查看" title="全屏查看">
+              <svg width="17" height="17" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-width="2"><path d="M4 9V4h5m6 0h5v5M4 15v5h5m6 0h5v-5"/></svg>
+            </button>
+          </div>
+          <dl class="scene-metrics">
+            <div><dt>画面分辨率</dt><dd data-metric="size">—</dd></div>
+            <div><dt>播放帧率</dt><dd data-metric="playing">—</dd></div>
+            <div><dt>网络往返</dt><dd data-metric="rtt">—</dd></div>
+            <div><dt>播放丢帧率</dt><dd data-metric="dropped">—</dd></div>
+          </dl>
+        </article>
+      </template>
+    </section>
 
     <section id="devicesView" class="view active">
       <div class="page-title">
@@ -512,8 +595,10 @@
   </div>
 
   <script src="/hand-preview.js?v=20260831-integrated-preview-2" defer></script>
-  <script src="/app.js?v=20261218" defer></script>
+  <script src="/app.js?v=h2-scene" defer></script>
   <script src="/motor-telemetry.js" defer></script>
   <script src="/camera-manager.js?v=20261218" defer></script>
+  <script src="/live-video.js" defer></script>
+  <script src="/scene.js" defer></script>
 </body>
 </html>

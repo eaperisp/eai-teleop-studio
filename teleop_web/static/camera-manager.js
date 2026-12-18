@@ -304,6 +304,9 @@
     if (!state.scan) scan();
     refreshStatus();
   }
-  document.querySelectorAll('[data-view="cameraManager"]').forEach(button => button.addEventListener('click', onShow));
-  if (view.classList.contains('active') || localStorage.getItem('teleop.activeView') === 'cameraManager') onShow();
+  document.addEventListener('teleop:view', event => {
+    if (event.detail === 'cameraManager') onShow();
+    else clearInterval(state.statusTimer);
+  });
+  if (view.classList.contains('active')) onShow();
 })();

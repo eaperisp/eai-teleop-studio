@@ -47,6 +47,7 @@ from teleop.utils.daily_file_logger import DailyFileLogger
 from teleop_web.training_prep import TrainingPrepError, TrainingPrepManager, training_data_root
 from teleop_web.motor_telemetry import MotorTelemetry
 from teleop_web import camera_manager
+from teleop_web.scene import Scene, SceneUnavailable
 from hand_web.core.models import ValidationError as HandValidationError
 from hand_web.core.twist_control import resolve_poses
 from hand_web.core.pose_store import PoseStore
@@ -2004,6 +2005,7 @@ class TeleopManager:
         self._camera_cache: dict[str, Any] | None = None
         self._camera_cache_key: tuple[str, str] | None = None
         self._camera_cache_at = 0.0
+        self.scene = Scene(DEFAULT_WEBRTC_SCHEME)
         self._camera_config_lock = threading.Lock()
         self._camera_service_restarting = False
         self._episode_progress_cache: dict[str, tuple[float, dict[str, Any]]] = {}
@@ -6123,6 +6125,14 @@ class AppHandler(BaseHTTPRequestHandler):
             if path == "/api/state":
                 self._json(self.manager.state())
                 return
+            if path == "/api/scene/cameras":
+                refresh = parse_qs(parsed.query).get("refresh") == ["1"]
+                self._scene_json({"cameras": self.manager.scene.inventory(refresh)})
+                return
+            stream = re.fullmatch(r"/api/scene/([\w-]{1,80})/mjpeg", path, re.ASCII)
+            if stream:
+                self.manager.scene.mjpeg(stream[1], self)
+                return
             if path == "/api/motor/telemetry":
                 query = parse_qs(parsed.query)
                 try:
@@ -6202,7 +6212,8 @@ class AppHandler(BaseHTTPRequestHandler):
             filename = path.removeprefix("/")
             if filename not in {"index.html", "app.js", "styles.css", "device.css",
                                 "motor-telemetry.js", "motor-telemetry.css",
-                                "camera-manager.js", "camera-manager.css"}:
+                                "camera-manager.js", "camera-manager.css",
+                                "scene.js", "live-video.js", "h2.css"}:
                 self.send_error(HTTPStatus.NOT_FOUND)
                 return
             file_path = STATIC_ROOT / filename
@@ -6218,6 +6229,8 @@ class AppHandler(BaseHTTPRequestHandler):
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(body)
+        except SceneUnavailable as exc:
+            self._scene_json({"error": str(exc)}, HTTPStatus.SERVICE_UNAVAILABLE)
         except (ValidationError, HandValidationError) as exc:
             error = str(exc)
             self.manager.logger.write(
@@ -6253,6 +6266,17 @@ class AppHandler(BaseHTTPRequestHandler):
         error: str | None = None
         try:
             payload = self._read_json()
+            offer = re.fullmatch(r"/api/scene/([\w-]{1,80})/webrtc/offer", path, re.ASCII)
+            if offer:
+                try:
+                    answer = self.manager.scene.offer(offer[1], payload, self.headers.get("User-Agent", ""))
+                except ValueError as exc:
+                    raise ValidationError(str(exc)) from exc
+                except SceneUnavailable as exc:
+                    self._scene_json({"error": str(exc)}, HTTPStatus.BAD_GATEWAY)
+                    return
+                self._scene_json(answer)
+                return
             self.manager.logger.write(
                 "info",
                 "http post received",
@@ -6406,6 +6430,13 @@ class AppHandler(BaseHTTPRequestHandler):
             raise ValidationError("请求格式不正确")
         return payload
 
+    def _scene_json(self, payload: Any, status: HTTPStatus = HTTPStatus.OK) -> None:
+        # Switching views cancels inventory and signaling requests in flight.
+        try:
+            self._json(payload, status)
+        except ConnectionError:
+            self.close_connection = True
+
     def _json(self, payload: Any, status: HTTPStatus = HTTPStatus.OK) -> None:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self._last_status = status
@@ -6422,7 +6453,7 @@ class AppHandler(BaseHTTPRequestHandler):
 
     def _log_access(self, method: str, path: str, started: float, *, error: str | None = None) -> None:
         status = int(getattr(self, "_last_status", HTTPStatus.OK))
-        if method == "GET" and path in ("/api/state", "/api/motor/telemetry") and status < 400 and not error:
+        if method == "GET" and path in ("/api/state", "/api/motor/telemetry", "/api/scene/cameras") and status < 400 and not error:
             return
         duration_ms = round((time.perf_counter() - started) * 1000, 1)
         level = "error" if status >= 500 else "warning" if status >= 400 else "access"

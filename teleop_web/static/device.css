@@ -80,37 +80,38 @@
   .config-footer { align-items: flex-start; gap: 20px; flex-direction: column; }
 }
 
-/* Dispatch-center dark theme */
+/* Workspace components */
+
 .device-config-card {
   background: var(--panel);
-  border-color: #2b6798;
+  border-color: var(--line);
   box-shadow: 0 12px 32px rgba(0, 0, 0, .2);
 }
 .device-meta {
-  background: #0b2036;
-  border-color: #2b6798;
+  background: var(--panel-2);
+  border-color: var(--line);
 }
 .device-meta span { color: var(--muted); }
-.device-meta strong { color: #fff; }
-.inline-device-form label > span { color: #dff6ff; }
+.device-meta strong { color: var(--text); }
+.inline-device-form label > span { color: var(--text); }
 .inline-device-form input,
 .inline-device-form select {
   color: var(--text);
-  border-color: #2b6798;
-  background: #071626;
+  border-color: var(--line);
+  background: var(--panel);
 }
 .inline-device-form input:focus,
 .inline-device-form select:focus {
-  border-color: #4ad8ff;
-  box-shadow: 0 0 0 2px rgba(74, 216, 255, .18);
+  border-color: var(--blue);
+  box-shadow: 0 0 0 2px rgba(114, 86, 166, .18);
 }
 .inline-device-form small { color: var(--muted); }
-.config-footer { border-color: #2b6798; }
-.config-footer .switches label { color: #d7f0ff; }
+.config-footer { border-color: var(--line); }
+.config-footer .switches label { color: var(--text); }
 .bound-device {
-  color: #d7f0ff;
-  background: rgba(53, 200, 255, .12);
-  border: 1px solid #2b6798;
+  color: var(--text);
+  background: rgba(114, 86, 166, .12);
+  border: 1px solid var(--line);
 }
 
 /* Device management polish */
@@ -128,15 +129,15 @@
 }
 #devicesView .page-title p {
   margin-top: 8px;
-  color: #9fcce9;
+  color: var(--muted);
 }
 .device-config-card {
   position: relative;
   overflow: hidden;
   border-radius: 10px;
   background:
-    linear-gradient(135deg, rgba(53, 200, 255, .10), rgba(53, 200, 255, 0) 36%),
-    linear-gradient(180deg, #102b46, #0b2036);
+    linear-gradient(135deg, rgba(114, 86, 166, .10), rgba(114, 86, 166, 0) 36%),
+    linear-gradient(180deg, var(--panel), var(--panel-2));
 }
 .device-config-card:before {
   content: "";
@@ -155,19 +156,19 @@
 .device-meta > div {
   min-width: 0;
   padding: 14px 16px;
-  border: 1px solid rgba(53, 200, 255, .24);
+  border: 1px solid rgba(114, 86, 166, .24);
   border-radius: 8px;
   background: rgba(8, 27, 46, .82);
 }
 .device-meta span {
   margin-bottom: 8px;
-  color: #8fb8d9;
+  color: var(--muted);
   letter-spacing: .2px;
 }
 .device-meta strong {
   display: block;
   min-height: 22px;
-  color: #f4fbff;
+  color: var(--text);
   font-size: 14px;
   line-height: 1.55;
   overflow: hidden;
@@ -196,11 +197,11 @@
   background: rgba(7, 22, 38, .62);
 }
 .inline-device-form label:hover {
-  border-color: rgba(74, 216, 255, .66);
+  border-color: rgba(114, 86, 166, .66);
   background: rgba(12, 42, 68, .78);
 }
 .inline-device-form label > span {
-  color: #cfeeff;
+  color: var(--text);
   font-size: 12px;
   line-height: 1.2;
 }
@@ -211,11 +212,11 @@
   background: rgba(4, 14, 26, .92);
 }
 .inline-device-form input::placeholder {
-  color: #5f86a6;
+  color: var(--muted);
 }
 .inline-device-form small {
   min-height: auto;
-  color: #88b5d4;
+  color: var(--muted);
   font-size: 11px;
 }
 .inline-device-form label:has(input[name="data_dir"]),
@@ -248,13 +249,13 @@
 .config-footer .switches label {
   height: 34px;
   padding: 0 12px;
-  border: 1px solid rgba(53, 200, 255, .28);
+  border: 1px solid rgba(114, 86, 166, .28);
   border-radius: 999px;
-  background: rgba(53, 200, 255, .08);
-  color: #d7f0ff;
+  background: rgba(114, 86, 166, .08);
+  color: var(--text);
 }
 .config-footer .switches input {
-  accent-color: #35c8ff;
+  accent-color: var(--blue);
 }
 .config-footer .primary {
   min-width: 156px;
@@ -303,12 +304,12 @@
 }
 #devicesView .page-title p {
   margin-top: 6px;
-  color: #8fb8d9;
+  color: var(--muted);
 }
 .device-config-card {
   overflow: visible;
   border-radius: 8px;
-  background: #102b46;
+  background: var(--panel);
   box-shadow: none;
 }
 .device-config-card:before {
@@ -318,12 +319,12 @@
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 0;
   padding: 0;
-  background: #0b2036;
+  background: var(--panel-2);
 }
 .device-meta > div {
   padding: 16px 18px;
   border: 0;
-  border-right: 1px solid #2b6798;
+  border-right: 1px solid var(--line);
   border-radius: 0;
   background: transparent;
 }
@@ -332,7 +333,7 @@
 }
 .device-meta span {
   margin-bottom: 8px;
-  color: #8fb8d9;
+  color: var(--muted);
 }
 .device-meta strong {
   min-height: 0;
@@ -358,18 +359,18 @@
   background: transparent;
 }
 .inline-device-form label > span {
-  color: #dff6ff;
+  color: var(--text);
   font-size: 13px;
 }
 .inline-device-form input,
 .inline-device-form select {
   height: 40px;
-  border-color: #2b6798;
+  border-color: var(--line);
   border-radius: 5px;
-  background: #071626;
+  background: var(--panel);
 }
 .inline-device-form small {
-  color: #8fb8d9;
+  color: var(--muted);
   font-size: 11px;
 }
 .inline-device-form label:has(input[name="data_dir"]) {
@@ -390,7 +391,7 @@
   position: static;
   margin: 22px 0 0;
   padding: 18px 0 0;
-  border-top: 1px solid #2b6798;
+  border-top: 1px solid var(--line);
   background: transparent;
   backdrop-filter: none;
 }
@@ -417,7 +418,7 @@
     border-right: 0;
   }
   .device-meta > div {
-    border-bottom: 1px solid #2b6798;
+    border-bottom: 1px solid var(--line);
   }
   .device-meta > div:nth-last-child(-n + 2) {
     border-bottom: 0;
@@ -444,7 +445,7 @@
     border-right: 0;
   }
   .device-meta > div:nth-last-child(-n + 2) {
-    border-bottom: 1px solid #2b6798;
+    border-bottom: 1px solid var(--line);
   }
   .device-meta > div:last-child {
     border-bottom: 0;

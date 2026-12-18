@@ -1,5 +1,13 @@
 # H2 盒子功能与配置
 
+## 现场画面
+
+在盒子 Web 控制台打开「现场画面」，也可直接访问 `/#scene-panel`。预览独立于遥操和录制，无需启动采集任务。选择「单路预览」可查看参数及传输统计。「多路同看」会同时显示已启用的彩色流，点击相机名称可返回单路。切换页面或隐藏标签页会断开预览，返回后重新检测。
+
+Web 服务从本机 Teleimager 的配置端口读取相机列表，默认使用 `127.0.0.1:60000`。若修改过端口，两个服务需设置相同的 `TELEIMAGER_CONFIG_PORT`。WebRTC 协商通过盒子转发，协议由 `XR_TELEOP_WEBRTC_SCHEME` 配置，默认 HTTPS。WebRTC 不可用时，已启用 ZMQ 的相机可通过盒子转发 JPEG 预览。页面不直接打开 USB 相机，也不把 RGB-D 组合流重复列为彩色相机。
+
+设定帧率来自相机配置，播放帧率由浏览器测量。网络往返时间只统计 WebRTC 连接的往返耗时，无法据此判断从曝光到显示的总延迟。缺少对应统计时显示「—」。重新检测只重连预览，修改相机参数请使用「H2 相机管理」。
+
 ## 相机管理
 
 遥操 Web 的「H2 相机管理」对应 `teleimager-camera-capture.service` 和 `teleop/teleimager/cam_config_server.yaml`。G1、G1-D、使用独立配置文件的设备和运行 `eai-teleimager.service` 的本体请使用 [Teleimager 控制台](teleimager-profiles.md)。

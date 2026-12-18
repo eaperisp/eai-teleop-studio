@@ -86,8 +86,17 @@ let activePostprocessTaskId = null;
 let taskPage = 1;
 let userInteractingUntil = 0;
 let refreshInFlight = false;
-let activeView = new URLSearchParams(location.search).get('view') === 'handDebug' ? 'handDebug' : (localStorage.getItem('teleop.activeView') || 'devices');
-let sidebarCollapsed = localStorage.getItem('teleop.sidebarCollapsed') === '1';
+const workspaceViews = new Set($$('.sidebar [data-view]').map(button => button.dataset.view));
+function requestedView() {
+  if (location.hash === '#scene-panel') return 'scene';
+  const hash = location.hash.slice(1);
+  if (workspaceViews.has(hash)) return hash;
+  if (workspaceViews.has(history.state?.workspace)) return history.state.workspace;
+  return new URLSearchParams(location.search).get('view') || localStorage.getItem('teleop.activeView') || 'devices';
+}
+let activeView = requestedView();
+const compactNavigation = window.matchMedia('(max-width: 700px)');
+let sidebarCollapsed = compactNavigation.matches || localStorage.getItem('teleop.sidebarCollapsed') === '1';
 let editingTrainingSetId = null;
 let expandedTrainingSetIds = new Set(JSON.parse(localStorage.getItem('teleop.expandedTrainingSets') || '[]'));
 let ossTransferState = {remoteUri:'',remoteEntries:[],loading:false,localDir:'',taskName:''};
@@ -96,38 +105,6 @@ let fastRefreshTimer = null;
 const pageJumpTimers = {};
 
 function normalizeStaticLabels() {
-  if (activeView === 'trainingDoc') {
-    activeView = 'trainingTemplate';
-    localStorage.setItem('teleop.activeView', activeView);
-  }
-  const ossButton = $('[data-view="oss"]');
-  if (ossButton) {
-    if (!$('.model-management-group')) {
-      const group = document.createElement('div');
-      group.className = 'nav-group model-management-group';
-      group.innerHTML = '<span>▣</span>模型管理';
-      ossButton.insertAdjacentElement('beforebegin', group);
-    }
-    ossButton.classList.add('sub', 'model-sub');
-    ossButton.innerHTML = '<span>⇄</span>OSS传输';
-    if (!$('[data-view="trainingTemplate"]')) {
-      const templateButton = document.createElement('button');
-      templateButton.className = 'nav-item sub model-sub';
-      templateButton.dataset.view = 'trainingTemplate';
-      templateButton.innerHTML = '<span>▤</span>训练模板';
-      ossButton.insertAdjacentElement('afterend', templateButton);
-    }
-    if (!$('[data-view="trainingCommand"]')) {
-      const commandButton = document.createElement('button');
-      commandButton.className = 'nav-item sub model-sub';
-      commandButton.dataset.view = 'trainingCommand';
-      commandButton.innerHTML = '<span>⌁</span>训练命令';
-      $('[data-view="trainingTemplate"]')?.insertAdjacentElement('afterend', commandButton);
-    }
-    $('[data-view="oss"]')?.classList.add('sub', 'model-sub');
-    $('[data-view="trainingTemplate"]')?.classList.add('sub', 'model-sub');
-    $('[data-view="trainingCommand"]')?.classList.add('sub', 'model-sub');
-  }
   if (!$('#trainingTemplateView')) {
     const main = $('.content');
     const section = document.createElement('section');
@@ -301,6 +278,11 @@ function renderCameraPreview() {
   const panel = $('#cameraPreviewGrid');
   const hint = $('#cameraPreviewHint');
   if (!panel || !hint) return;
+  if (!$('#controlModal')?.classList.contains('open')) {
+    if (panel.childElementCount) panel.replaceChildren();
+    cameraPreviewKey = '';
+    return;
+  }
   const preview = appState.camera_preview || {cameras: []};
   if (preview.error) {
     hint.textContent = preview.error;
@@ -334,8 +316,8 @@ function renderCameraPreview() {
   </article>`;
   }).join('');
 }
-function openModal(id) { $(`#${id}`).classList.add('open'); $(`#${id}`).setAttribute('aria-hidden','false'); }
-function closeModal(id) { $(`#${id}`).classList.remove('open'); $(`#${id}`).setAttribute('aria-hidden','true'); }
+function openModal(id) { $(`#${id}`).classList.add('open'); $(`#${id}`).setAttribute('aria-hidden','false'); if (id === 'controlModal') renderCameraPreview(); }
+function closeModal(id) { $(`#${id}`).classList.remove('open'); $(`#${id}`).setAttribute('aria-hidden','true'); if (id === 'controlModal') renderCameraPreview(); }
 
 function renderDevice() {
   const device = appState.device;
@@ -2355,6 +2337,7 @@ function renderRuntime() {
   }
   ensureRuntimeCopyButtons();
   const current = process.task;
+  $('#currentRuntime').parentElement.classList.toggle('running', Boolean(process.running));
   $('#currentRuntime').textContent = process.running && current ? `运行中：${current.name} · PID ${process.pid}` : '当前无运行任务';
   if (!current) {
     const viewingTask = activeTaskId ? appState.tasks.find(t => t.id === activeTaskId) : null;
@@ -2462,26 +2445,34 @@ async function refresh(silent = true, options = {}) {
 }
 
 function setActiveView(view) {
-  const target = $(`#${view}View`) ? view : 'devices';
+  const target = workspaceViews.has(view) ? view : 'devices';
   activeView = target;
   localStorage.setItem('teleop.activeView', target);
-  $$('[data-view]').forEach(n => n.classList.toggle('active', n.dataset.view === target));
+  $$('.sidebar [data-view]').forEach(n => {
+    const current = n.dataset.view === target;
+    n.classList.toggle('active', current);
+    if (current) n.setAttribute('aria-current', 'page');
+    else n.removeAttribute('aria-current');
+  });
   $$('.view').forEach(n => n.classList.remove('active'));
   $(`#${target}View`).classList.add('active');
   renderActiveView();
   if (target === 'dataList') loadDataList({silent:true});
+  document.dispatchEvent(new CustomEvent('teleop:view', {detail: target}));
 }
 function applySidebarState() {
   document.body.classList.toggle('sidebar-collapsed', sidebarCollapsed);
+  $('.content').inert = compactNavigation.matches && !sidebarCollapsed;
   const button = $('#sidebarToggle');
   if (!button) return;
   const label = sidebarCollapsed ? '展开菜单' : '收起菜单';
   button.setAttribute('aria-label', label);
+  button.setAttribute('aria-expanded', String(!sidebarCollapsed));
   button.title = label;
 }
 function toggleSidebar() {
   sidebarCollapsed = !sidebarCollapsed;
-  localStorage.setItem('teleop.sidebarCollapsed', sidebarCollapsed ? '1' : '0');
+  if (!compactNavigation.matches) localStorage.setItem('teleop.sidebarCollapsed', sidebarCollapsed ? '1' : '0');
   applySidebarState();
 }
 function setupTrainingSetCreator() {
@@ -2557,8 +2548,29 @@ function openTrainingSetModal(item = null) {
   openModal('trainingSetModal');
 }
 normalizeStaticLabels();
-$$('[data-view]').forEach(button => button.addEventListener('click', () => setActiveView(button.dataset.view)));
+$$('.sidebar [data-view]').forEach(button => button.addEventListener('click', () => {
+  const target = button.dataset.view;
+  const hash = '#' + (target === 'scene' ? 'scene-panel' : target);
+  if (location.hash !== hash) history.pushState({workspace: target}, '', hash);
+  setActiveView(target);
+  if (compactNavigation.matches && !sidebarCollapsed) toggleSidebar();
+  window.scrollTo(0, 0);
+}));
+compactNavigation.addEventListener('change', () => {
+  sidebarCollapsed = compactNavigation.matches || localStorage.getItem('teleop.sidebarCollapsed') === '1';
+  applySidebarState();
+});
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && compactNavigation.matches && !sidebarCollapsed) toggleSidebar();
+});
+document.addEventListener('click', event => {
+  if (compactNavigation.matches && !sidebarCollapsed && !event.target.closest('.sidebar, #sidebarToggle')) {
+    toggleSidebar();
+  }
+});
+window.addEventListener('hashchange', () => setActiveView(requestedView()));
 setActiveView(activeView);
+history.replaceState({...history.state, workspace: activeView}, '');
 $('#sidebarToggle')?.addEventListener('click', toggleSidebar);
 applySidebarState();
 setupTrainingSetCreator();
