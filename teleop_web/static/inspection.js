@@ -52,6 +52,7 @@
               ${field('pitch','俯仰角 / °',0,-90,30,.1)}${field('yaw','偏航角 / °',0,-120,120,.1)}
             </div>
             <button class="plain" id="ix-aim">调整云台角度</button>
+            <p id="ix-position" role="status"></p>
           </fieldset>
           <div class="ix-row ix-split" style="margin:16px 0 10px"><strong>红外测温</strong><button id="ix-enable" class="plain">开启测温</button></div>
           <fieldset id="ix-thermal">
@@ -148,6 +149,15 @@
       el('thermal').disabled=locked || !d.radiometric || !d.enabled || !d.infrared_ok;
       text('enable',d.enabled?'关闭测温':'开启测温');
       text('ack',d.ack||'');
+      const position = d.aim;
+      const progress = {sent:'已发送，等待应答',accepted:'已应答，等待到位',reached:'已到位',
+        rejected:'设备拒绝了角度指令',timeout:'未确认到位，请检查云台状态'};
+      const actual = Number.isFinite(d.pitch) && Number.isFinite(d.yaw)
+        ? '当前俯仰 ' + d.pitch + '°，偏航 ' + d.yaw + '°' : '等待角度回传';
+      text('position',position && d.ready
+        ? (progress[position.status]||'') + ' · 目标 ' + position.pitch + '° / ' + position.yaw + '° · ' + actual
+        : actual);
+      el('position').classList.toggle('ix-warning', !!position && ['timeout','rejected'].includes(position.status));
       const t=d.temperature;
       text('detail',!t?'暂无有效温度回传':d.kind==='area'?
         `最低 ${t.minimum} ℃ · 平均 ${t.mean} ℃ · 中心 ${t.center} ℃ · 热点 ${asPoint(t.hotspot)}`:

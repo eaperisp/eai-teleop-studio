@@ -129,6 +129,44 @@ class PointCloudTests(unittest.TestCase):
 
 
 class ProtocolTests(unittest.TestCase):
+    def test_aim_routes_to_reporting_controller_and_checks_actual_pose(self):
+        for src, prefix in ((3, 0), (4, 0x020000)):
+            with self.subTest(system=src):
+                g = K8T("127.0.0.1")
+                g.sock = Mock()
+                g._receive(src, prefix | 1, bytes([0, 6, 29, 0, 0, 0, 0]))
+                g.execute({"action": "aim", "pitch": -2, "yaw": 2})
+                packet = g.sock.send.call_args.args[0]
+                self.assertEqual(packet[2], src)
+                self.assertEqual(packet[7:10], bytes.fromhex("12 00 00"))
+                g._receive(7 - src, 0x010012, bytes(2))
+                self.assertTrue(g.snapshot()["pending"])
+                g._receive(src, 0x010012, bytes(2))
+                self.assertEqual(g.snapshot()["aim"]["status"], "accepted")
+                pose = struct.pack("<3h14x", 198, 0, -195)
+                for sample in (pose, pose, bytes(20), pose, pose):
+                    g._receive(src, prefix | 2, sample)
+                    self.assertEqual(g.snapshot()["aim"]["status"], "accepted")
+                g._receive(src, prefix | 2, pose)
+                self.assertEqual(g.snapshot()["aim"]["status"], "reached")
+                g.close()
+                self.assertNotIn("aim", g.snapshot())
+
+    def test_aim_timeout_and_rejection_do_not_resend(self):
+        g = K8T("127.0.0.1")
+        g.sock = Mock()
+        g._receive(4, 0x020001, bytes([0, 6, 29, 0, 0, 0, 0]))
+        payload = {"action": "aim", "pitch": 0, "yaw": 2}
+        g.execute(payload)
+        g._receive(4, 0x010012, b"\x01\x00")
+        self.assertEqual(g.snapshot()["aim"]["status"], "rejected")
+        g.execute(payload)
+        g._receive(4, 0x010012, bytes(2))
+        g.aim["started"] -= 9
+        self.assertEqual(g.snapshot()["aim"]["status"], "timeout")
+        self.assertEqual(g.sock.send.call_count, 2)
+        g.close()
+
     def test_real_v3_report_prefix_and_ir_guard(self):
         g = K8T('127.0.0.1')
         g.sock = Mock()
@@ -263,7 +301,7 @@ class AcousticTests(unittest.TestCase):
             access.assert_not_called()
             (tty / "product").write_text("Acoustic imager\n")
             access.return_value = False
-            with self.assertRaisesRegex(RuntimeError, "无权读写 /dev/ttyACM2"):
+            with self.assertRaisesRegex(RuntimeError, r"无权读写 [/\\]dev[/\\]ttyACM2"):
                 check_acm_access(1, root)
             access.return_value = True
             with self.assertRaisesRegex(RuntimeError, "SDK 枚举为 0"):

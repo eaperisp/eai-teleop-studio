@@ -120,6 +120,8 @@ class K8T:
         self.state = {}
         self.updated = {}
         self.pending = None
+        self.gimbal_target = GIMBAL
+        self.aim = None
 
     def start(self):
         with self.lock:
@@ -134,6 +136,7 @@ class K8T:
                 raise
             self.sock = sock
             self.updated, self.state, self.pending = {}, {}, None
+            self.gimbal_target, self.aim = GIMBAL, None
             threading.Thread(target=self._listen, args=(sock,), daemon=True).start()
 
     def _send(self, target, msg, body):
@@ -173,6 +176,8 @@ class K8T:
             code = int.from_bytes(data[:2], "little")
             self.pending = None
             self.state["ack"] = f"设备拒绝指令 0x{code:04X}" if code else "设备已应答"
+            if msg == 0x10012 and self.aim and (code or self.aim["status"] != "reached"):
+                self.aim["status"] = "rejected" if code else "accepted"
             if not code and msg in (0x10108, 0x1010f, 0x10110, 0x10123):
                 self.state.pop("temperature", None)
                 self.updated.pop("radiometric", None)
@@ -181,6 +186,15 @@ class K8T:
                 except OSError:
                     pass
         info = telemetry(src, msg, data)
+        if "model" in info:
+            # V3 forwards the gimbal through the payload controller (sysid 4).
+            # Direct controllers still report and accept commands on sysid 3.
+            self.gimbal_target = src
+        if "pitch" in info and self.aim and self.aim["status"] in ("sent", "accepted"):
+            within = all(abs(info[k] - self.aim[k]) <= .5 for k in ("pitch", "yaw"))
+            self.aim["samples"] = self.aim["samples"] + 1 if within else 0
+            if self.aim["samples"] >= 3:
+                self.aim["status"] = "reached"
         self.state.update(info)
         self.updated.update(dict.fromkeys(info, now))
 
@@ -190,10 +204,14 @@ class K8T:
             if self.pending and now - self.pending[2] > 2:
                 self.pending = None
                 self.state["ack"] = "指令应答超时，请检查实际状态"
+            if self.aim and self.aim["status"] in ("sent", "accepted") and now - self.aim["started"] > 8:
+                self.aim["status"] = "timeout"
             data = {k: v for k, v in self.state.items()
                     if k == "ack" or now - self.updated.get(k, -100) <
                     (7 if k in {"version", "radiometric", "enabled", "kind", "gain"} else 2)}
             ready = data.get("model") == 6 and data.get("link") == 0
+            if self.aim:
+                data["aim"] = {k: self.aim[k] for k in ("pitch", "yaw", "status")}
             if "self_test" in data:
                 data["infrared_ok"] = bool(data["self_test"] & 1)
             if not (ready and data.get("infrared_ok") and data.get("radiometric") and data.get("enabled")):
@@ -227,7 +245,14 @@ class K8T:
                 raise ValueError("红外机芯自检未通过")
             if msg in (0x10f, 0x110) and not data.get("enabled"):
                 raise ValueError("请先开启测温")
+            if target == GIMBAL:
+                target = self.gimbal_target
             self._send(target, msg, body)
+            if msg == 0x12:
+                self.aim = dict(pitch=payload["pitch"], yaw=payload["yaw"], status="sent",
+                                samples=0, started=time.monotonic())
+            else:
+                self.aim = None
             self.pending = (target, 0x10000 | msg, time.monotonic())
             self.state["ack"] = f"已发送 0x{msg:06X}，等待应答"
 
@@ -236,3 +261,4 @@ class K8T:
             if self.sock:
                 self.sock.close()
             self.sock, self.pending, self.state, self.updated = None, None, {}, {}
+            self.gimbal_target, self.aim = GIMBAL, None
