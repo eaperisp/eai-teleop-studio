@@ -5,6 +5,7 @@ import http.client
 import json
 import os
 import re
+import socket
 import ssl
 import threading
 import time
@@ -105,6 +106,24 @@ def jpeg(sub, timeout_ms):
     return None
 
 
+def preview_jpeg(frame):
+    """Limit the Wi-Fi cost of the HTTP fallback without changing the capture feed."""
+    try:
+        import cv2
+        import numpy as np
+    except ImportError:
+        # A minimal Web-only installation can still relay the original JPEG.
+        return frame
+
+    pixels = cv2.imdecode(np.frombuffer(frame, np.uint8), cv2.IMREAD_COLOR)
+    if pixels is None or pixels.shape[1] <= 640:
+        return frame
+    h, w = pixels.shape[:2]
+    small = cv2.resize(pixels, (640, max(1, round(h * 640 / w))), interpolation=cv2.INTER_AREA)
+    ok, encoded = cv2.imencode(".jpg", small, [cv2.IMWRITE_JPEG_QUALITY, 65])
+    return encoded.tobytes() if ok else frame
+
+
 class Scene:
     def __init__(self, scheme):
         self.scheme = scheme
@@ -192,6 +211,8 @@ class Scene:
             handler.close_connection = True
             try:
                 handler.connection.settimeout(3)
+                # Bound the TCP queue too, otherwise old frames accumulate after CONFLATE.
+                handler.connection.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 16384)
                 handler.send_response(200)
                 handler.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
                 handler.send_header("Cache-Control", "no-store")
@@ -199,11 +220,14 @@ class Scene:
                 handler.send_header("Connection", "close")
                 handler.end_headers()
                 while frame:
+                    started = time.monotonic()
+                    frame = preview_jpeg(frame)
                     handler.wfile.write(
                         f"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: {len(frame)}\r\n\r\n".encode()
+                        + frame + b"\r\n"
                     )
-                    handler.wfile.write(frame)
-                    handler.wfile.write(b"\r\n")
+                    # Wait before reading so the subscriber always supplies the latest frame.
+                    time.sleep(max(0, 1 / 12 - (time.monotonic() - started)))
                     frame = jpeg(sub, 3000)
             except OSError:
                 # Switching views, a slow viewer or closing a tab ends just this subscription.

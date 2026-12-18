@@ -67,6 +67,23 @@ class CameraTests(unittest.TestCase):
             self.assertFalse(first["webrtc_ready"])
             self.assertFalse(client._probe(camera)["online"])
 
+    def test_preview_reduces_only_large_jpegs(self):
+        try:
+            import cv2
+            import numpy as np
+        except ImportError:
+            self.skipTest("requires the teleop OpenCV environment")
+        for w, h in [(1920, 1080), (1280, 960), (320, 240)]:
+            with self.subTest(width=w):
+                frame = cv2.imencode(".jpg", np.zeros((h, w, 3), np.uint8))[1].tobytes()
+                scaled = scene.preview_jpeg(frame)
+                if w <= 640:
+                    self.assertEqual(scaled, frame)
+                else:
+                    self.assertLess(len(scaled), len(frame))
+                    image = cv2.imdecode(np.frombuffer(scaled, np.uint8), cv2.IMREAD_COLOR)
+                    self.assertEqual(image.shape[:2], (round(h * 640 / w), 640))
+
     @patch("teleop_web.scene.subscriber")
     def test_mjpeg_stops_when_frames_stop(self, subscriber):
         client = scene.Scene("https")
