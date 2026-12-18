@@ -1725,7 +1725,18 @@ function renderPairFeedback(live, visible) {
   panel.hidden = !visible;
   if (!visible) return;
   const labels = ['拇指屈伸', '拇指侧摆', '食指', '中指', '无名指', '小指'];
-  $('#pairStatus').textContent = live.error || (live.connected
+  const tracking = [];
+  for (const side of ['left','right']) {
+    const h = live.hands?.[side];
+    if (!h?.command_active || !handFeedbackReady(h, 6) || h.targets?.length !== 6) continue;
+    const delta = h.positions.map((v,i) => Math.abs(v - h.targets[i]));
+    const largest = Math.max(...delta);
+    if (!Number.isFinite(largest) || largest <= .002) continue;
+    tracking.push(handSideLabel(side) + labels[delta.indexOf(largest)] +
+      '距目标 ' + (largest*100).toFixed(1) + ' 个百分点');
+  }
+  $('#pairStatus').classList.toggle('pair-pending', Boolean(live.error || tracking.length));
+  $('#pairStatus').textContent = live.error || tracking.join('，') || (live.connected
     ? '只控制当前选中的手，切换时关闭实时发送'
     : '点击下方“连接灵巧手”读取双手，连接时不会发送动作');
   $('#pairRows').innerHTML = ['left', 'right'].map((side, i) => {

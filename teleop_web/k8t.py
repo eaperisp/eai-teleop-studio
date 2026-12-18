@@ -81,6 +81,11 @@ def command(data):
 
 
 def telemetry(system, msg, p):
+    # K8T-V3 firmware 1.0.111 forwards both units' periodic data through
+    # system 4 with the report prefix 0x02. ACKs (0x01) remain distinct.
+    if system in (GIMBAL, CAMERA) and 0x020001 <= msg <= 0x020004:
+        msg &= 0xffff
+        system = GIMBAL if msg in (1, 2) else CAMERA
     if system == GIMBAL:
         if msg == 1 and len(p) >= 7:
             return {"model": p[1], "link": p[0], "self_test": p[2]}
@@ -89,7 +94,7 @@ def telemetry(system, msg, p):
             return {"yaw": yaw/100, "roll": roll/100, "pitch": pitch/100}
     elif system == CAMERA:
         if msg == 3 and len(p) >= 16:
-            return {"mode": {0: "thermal", 5: "visible", 6: "visible", 7: "split"}.get(p[3], "unknown")}
+            return {"mode_id": p[3], "mode": {0: "thermal", 5: "visible", 6: "visible", 7: "split"}.get(p[3], "unknown")}
         if msg == 4 and len(p) >= 34:
             maximum, minimum, center, point, mean = struct.unpack_from("<5h", p)
             return {"temperature": dict(maximum=maximum/10, minimum=minimum/10, center=center/10,
@@ -194,6 +199,19 @@ class K8T:
             if not (ready and data.get("infrared_ok") and data.get("radiometric") and data.get("enabled")):
                 data.pop("temperature", None)
             return dict(data, ready=ready, pending=bool(self.pending), host=self.endpoint[0])
+
+    def synchronize_clock(self, offset_minutes):
+        # Deliberately not reachable from the HTTP command parser.
+        with self.lock:
+            data = self.snapshot()
+            if not self.sock or not data["ready"] or data["pending"]:
+                raise ValueError("云台未就绪或已有操作")
+            if not -720 <= offset_minutes <= 840:
+                raise ValueError("时区范围不正确")
+            body = struct.pack("<Qii", time.time_ns() // 1_000_000, offset_minutes, 0)
+            self._send(CAMERA, 0x30e, body)
+            self.pending = (CAMERA, 0x1030e, time.monotonic())
+            self.state["ack"] = "等待授时应答"
 
     def execute(self, payload):
         target, msg, body = command(payload)

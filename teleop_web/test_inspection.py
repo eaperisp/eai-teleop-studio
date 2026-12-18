@@ -82,7 +82,87 @@ class RevoTests(unittest.TestCase):
         service.disconnect()
 
 
+class HubTests(unittest.TestCase):
+    def test_port_status_with_and_without_child(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from teleop_web.inspection import usb_hubs
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            hub = root / "3-4"
+            port = hub / "3-4:1.0" / "3-4-port2"
+            port.mkdir(parents=True)
+            (hub / "bDeviceClass").write_text("09")
+            (port / "state").write_text("not attached")
+            self.assertEqual(usb_hubs(root)[0]["ports"][0]["state"], "not attached")
+            child = root / "3-4.2"
+            child.mkdir()
+            (child / "product").write_text("Test device")
+            self.assertEqual(usb_hubs(root)[0]["ports"][0]["product"], "Test device")
+
+
+class PointCloudTests(unittest.TestCase):
+    def test_cloud_endian_padding_and_zero(self):
+        import base64
+        from teleop_web.lidar_preview import point_frame
+        for endian in ('<','>'):
+            raw = struct.pack(endian+'4f10x',1.25,-2,3,24) + bytes(26+8)
+            m = dict(point_step=26,row_step=60,width=2,height=1,is_bigendian=endian=='>',
+                     fields=[dict(name=v,offset=i*4,datatype=7,count=1) for i,v in enumerate(['x','y','z','intensity'])],
+                     header=dict(frame_id='lidar_link',seq=90,stamp=dict(secs=12,nsecs=0)),
+                     data=base64.b64encode(raw).decode('ascii'))
+            cloud = point_frame(m)
+            self.assertEqual(cloud['valid'],1)
+            self.assertEqual(cloud['points_cm'],[[125,-200,300,24]])
+            with self.assertRaises(ValueError):
+                point_frame(dict(m,data=''))
+
+    def test_stale_readings_hidden(self):
+        from teleop_web.lidar_preview import LidarPreview
+        p=LidarPreview()
+        p.frame = dict(seq=1)
+        p.imu = dict(angular_velocity=[1,2,3])
+        p.last_cloud = p.last_imu = 100.
+        self.assertTrue(p._snapshot(100.3)['live'])
+        self.assertNotIn('seq',p._snapshot(103.))
+        self.assertFalse(p._snapshot(103.)['imu'])
+
+
 class ProtocolTests(unittest.TestCase):
+    def test_real_v3_report_prefix_and_ir_guard(self):
+        g = K8T('127.0.0.1')
+        g.sock = Mock()
+        raw = bytes.fromhex('fd 07 01 01 5f 04 01 01 00 02 00 06 1d 00 00 00 00 1e 7f')
+        for item in packets(raw):
+            g._receive(*item)
+        g._receive(4, 0x010100, bytes([0,0,0,14])+bytes(19))
+        g._receive(4, 0x020004, bytes.fromhex('6201efff7e00') + bytes(28))
+        self.assertTrue(g.snapshot()['ready'])
+        self.assertEqual(g.snapshot()['temperature']['minimum'], -1.7)
+        g._receive(4, 0x020001, bytes([0,6,4,0,0,0,0]))
+        self.assertNotIn('temperature', g.snapshot())
+        with self.assertRaisesRegex(ValueError, "自检"):
+            g.execute({"action":"point", "x":960, "y":540})
+        g.sock.send.assert_not_called()
+        g.close()
+
+    def test_clock_only_by_explicit_cli(self):
+        g = K8T("127.0.0.1")
+        g.sock = Mock()
+        with self.assertRaises(ValueError):
+            g.synchronize_clock(480)
+        g._receive(4, 0x020001, bytes([0, 6, 29, 0, 0, 0, 0]))
+        with self.assertRaises(ValueError):
+            g.execute({"action":"sync"})
+        with patch("teleop_web.k8t.time.time_ns", return_value=12345000000):
+            g.synchronize_clock(480)
+        sent = g.sock.send.call_args.args[0]
+        self.assertEqual(sent[7:10], bytes.fromhex("0e0300"))
+        self.assertEqual(struct.unpack("<Qii", sent[10:-2]), (12345, 480, 0))
+        g._receive(4, 0x1030e, bytes(2))
+        self.assertFalse(g.snapshot()["pending"])
+        g.close()
+
     def test_crc_and_corrupted_datagram(self):
         self.assertEqual(crc(b"123456789"), 0x6f91)
         good = encode(1, 0x010317, bytes([0,0,1,2,3]), 5, source=4)

@@ -41,6 +41,28 @@ def sdk_environment(root):
                 OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1")
 
 
+def usb_hubs(root=Path("/sys/bus/usb/devices")):
+    """Show actual downstream port status even before the SDK can open a device."""
+    def read(path):
+        try:
+            return path.read_text().strip()
+        except OSError:
+            return ""
+    hubs = []
+    for d in sorted(root.glob("[0-9]*-*")):
+        if ":" in d.name or read(d / "bDeviceClass") != "09":
+            continue
+        ports = []
+        for port in sorted(d.glob("*:*/"+d.name+"-port*")):
+            index = port.name.rsplit("port", 1)[-1]
+            child = root / (d.name+"."+index)
+            ports.append(dict(port=index, state=read(port/"state"),
+                              product=read(child/"product"), vid=read(child/"idVendor"),
+                              pid=read(child/"idProduct"), overcurrent=read(port/"over_current_count")))
+        hubs.append(dict(path=d.name, model=read(d/"product"), ports=ports))
+    return hubs
+
+
 def mjpeg_frames(stream):
     buf = bytearray()
     while chunk := stream.read1(65536):
@@ -186,7 +208,7 @@ class Inspection:
             if key == "gimbal":
                 data.update(self.gimbal.snapshot())
             else:
-                data.update(settings=self.settings, installed=(self.sdk / "libmicArrSDK").is_dir())
+                data.update(settings=self.settings, hubs=usb_hubs(), installed=(self.sdk / "libmicArrSDK").is_dir())
             data.update(running=running, live=fresh and ("frame" in data or "jpeg" in data),
                         error=self.errors.get(key, ""))
             return data

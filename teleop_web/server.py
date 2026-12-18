@@ -50,6 +50,7 @@ from teleop_web.motor_telemetry import MotorTelemetry
 from teleop_web import camera_manager
 from teleop_web.scene import Scene, SceneUnavailable
 from teleop_web.inspection import Inspection
+from teleop_web.lidar_preview import LidarPreview
 from hand_web.core.models import ValidationError as HandValidationError
 from hand_web.core.twist_control import resolve_poses
 from hand_web.core.pose_store import PoseStore
@@ -2018,6 +2019,7 @@ class TeleopManager:
         self._camera_cache_at = 0.0
         self.scene = Scene(DEFAULT_WEBRTC_SCHEME)
         self.inspection = Inspection()
+        self.lidar = LidarPreview()
         self._camera_config_lock = threading.Lock()
         self._camera_service_restarting = False
         self._episode_progress_cache: dict[str, tuple[float, dict[str, Any]]] = {}
@@ -6122,6 +6124,7 @@ class TeleopManager:
         self.motor_debug.close()
         self.hand_debug.close()
         self.inspection.close()
+        self.lidar.close()
 
 
 class AppHandler(BaseHTTPRequestHandler):
@@ -6165,6 +6168,9 @@ class AppHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/cameras/status":
                 self._json(self.manager.camera_status())
+                return
+            if path == "/api/inspection/lidar":
+                self._scene_json(self.manager.lidar.snapshot())
                 return
             if path == "/api/hand/feedback":
                 self._scene_json(self.manager.hand_debug.service.status())
@@ -6227,7 +6233,7 @@ class AppHandler(BaseHTTPRequestHandler):
             if filename not in {"index.html", "app.js", "styles.css", "device.css",
                                 "motor-telemetry.js", "motor-telemetry.css",
                                 "camera-manager.js", "camera-manager.css",
-                                "inspection.js", "inspection.css",
+                                "inspection.js", "inspection.css", "lidar.js",
                                 "scene.js", "live-video.js", "h2.css"}:
                 self.send_error(HTTPStatus.NOT_FOUND)
                 return
@@ -6460,23 +6466,24 @@ class AppHandler(BaseHTTPRequestHandler):
         return payload
 
     def _static_asset(self, body: bytes, content_type: str, cache_model: bool = False) -> None:
-        # Limit contention between multi-MB hand meshes and feedback polling.
-        encodings = self.headers.get("Accept-Encoding", "").lower().split(",")
-        compress = len(body) > 2048 and any(token.strip() == "gzip" for token in encodings)
-        if compress:
-            body = gzip.compress(body, compresslevel=2)
         try:
             self.send_response(HTTPStatus.OK)
             self.send_header("Content-Type", content_type)
-            self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "private, max-age=3600" if cache_model else "no-store")
-            self.send_header("Vary", "Accept-Encoding")
-            if compress:
-                self.send_header("Content-Encoding", "gzip")
+            body = self._compress(body)
+            self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
         except (BrokenPipeError, ConnectionResetError):
-            pass  # Switching hands cancels outstanding mesh requests.
+            self.close_connection = True
+
+    def _compress(self, body: bytes) -> bytes:
+        self.send_header("Vary", "Accept-Encoding")
+        encodings = self.headers.get("Accept-Encoding", "").lower().split(",")
+        if len(body) > 2048 and any(s.strip() == "gzip" for s in encodings):
+            self.send_header("Content-Encoding", "gzip")
+            return gzip.compress(body, compresslevel=2)
+        return body
 
     def _scene_json(self, payload: Any, status: HTTPStatus = HTTPStatus.OK) -> None:
         # Switching views cancels inventory and signaling requests in flight.
@@ -6490,6 +6497,8 @@ class AppHandler(BaseHTTPRequestHandler):
         self._last_status = status
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
+        if self.path.startswith("/api/inspection/"):
+            body = self._compress(body)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
@@ -6503,7 +6512,7 @@ class AppHandler(BaseHTTPRequestHandler):
         status = int(getattr(self, "_last_status", HTTPStatus.OK))
         if method == "GET" and path in (
             "/api/state", "/api/motor/telemetry", "/api/scene/cameras",
-            "/api/inspection/acoustic", "/api/inspection/gimbal", "/api/hand/feedback",
+            "/api/inspection/acoustic", "/api/inspection/gimbal", "/api/inspection/lidar", "/api/hand/feedback",
         ) and status < 400 and not error:
             return
         duration_ms = round((time.perf_counter() - started) * 1000, 1)

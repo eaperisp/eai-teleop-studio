@@ -28,6 +28,7 @@
       <button type="button" class="nav-item" data-view="handDebug" title="灵巧手调试助手"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round"><path d="M8 12V5a1.5 1.5 0 0 1 3 0v5-7a1.5 1.5 0 0 1 3 0v7-5a1.5 1.5 0 0 1 3 0v6-3a1.5 1.5 0 0 1 3 0v7a7 7 0 0 1-7 7c-3 0-5-1-7-4l-3-5c-1-2 1-3 3-2l2 2z"/></svg>灵巧手调试助手</button>
       <button type="button" class="nav-item" data-view="cameraManager" title="H2 相机管理"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round"><rect x="3" y="6" width="13" height="12" rx="2"/><path d="m16 10 5-3v10l-5-3"/></svg>H2 相机管理</button>
       <button type="button" class="nav-item" data-view="inspection" title="声纹与云台"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M2 11v2m4-6v10m4-14v18m4-15v12m4-9v6m4-4v2"/></svg>声纹与云台</button>
+      <button type="button" class="nav-item" data-view="lidar" title="激光雷达"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 12l7-7M11 6a6 6 0 1 0 7 7"/><circle cx="12" cy="12" r="1"/></svg>激光雷达</button>
       <div class="h2-group">数据管理</div>
       <button type="button" class="nav-item" data-view="tasks" title="数据采集"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3" fill="currentColor"/></svg>数据采集</button>
       <button type="button" class="nav-item" data-view="dataList" title="数据列表"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round"><path d="M8 6h13M8 12h13M8 18h13M3 6h.8M3 12h.8M3 18h.8"/></svg>数据列表</button>
@@ -348,6 +349,7 @@
     </section>
 
     <section id="inspectionView" class="view" aria-label="巡检设备调试"></section>
+    <section id="lidarView" class="view"></section>
     <section id="cameraManagerView" class="view">
       <div class="page-title">
         <div><h1>H2 相机管理</h1><p>扫描相机、分配角色并生成 <code id="camConfigPath">teleop/teleimager/cam_config_server.yaml</code>。开启 ZMQ 的彩色流按配置顺序录制为 color_0..N，深度不录制。G1 和 G1-D 请使用 Teleimager 的相机预览与设置。</p></div>
@@ -609,6 +611,7 @@
   <script src="/hand-preview.js?v=20260831-integrated-preview-2" defer></script>
   <script src="/app.js?v=h2-inspection" defer></script>
   <script src="/inspection.js" defer></script>
+  <script src="/lidar.js" defer></script>
   <script src="/motor-telemetry.js" defer></script>
   <script src="/camera-manager.js?v=20261218" defer></script>
   <script src="/live-video.js?v=h2-relay" defer></script>

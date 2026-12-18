@@ -44,6 +44,7 @@
         <dl class="ix-desc" id="ix-info"></dl>
         <button class="primary" id="ix-connect">开始采集</button>
         <p id="ix-error" class="ix-warning" role="alert" hidden></p>
+        <section id="ix-usb" class="ix-split" hidden><strong>扩展坞端口</strong><dl class="ix-desc" id="ix-ports"></dl><p>端口编号来自系统。插拔后会自动刷新，重新采集可复查 SDK。</p></section>
         <div id="ix-options" hidden>
           <fieldset id="ix-motion">
             <div class="ix-form">
@@ -123,13 +124,21 @@
       ['SDK',d.sdk || (d.installed==null?'正在检测':d.installed?'已部署，待检测':'未部署')],['USB 模块',val(d.devices,' 台')],
       ['麦克风',val(d.channels,' 通道')],['采样率',val(d.rate/1000,' kHz')],['固件',d.firmware||'—']
     ]:[['设备地址',d.host||'—'],['控制端口','UDP 1030'],['视频端口','RTSP 558'],['版本',d.version||'—'],
-       ['测温机芯',d.radiometric==null?'待检测':d.radiometric?'测温版':'观瞄版'],
-       ['红外自检',d.infrared_ok==null?'待检测':d.infrared_ok?'正常':'异常']];
+       ['测温机芯',d.radiometric==null?'待检测':d.radiometric?'测温版':'观瞄版'],['红外自检',d.infrared_ok==null?'待检测':d.infrared_ok?'正常':'异常'],['自检位',Number.isInteger(d.self_test)?'0x'+d.self_test.toString(16).toUpperCase():'—']];
     el('info').replaceChildren(...info.map(([k,v])=>{
       const div=document.createElement('div'),dt=document.createElement('dt'),dd=document.createElement('dd');
       dt.textContent=k;dd.textContent=v;div.append(dt,dd);return div;
     }));
+    el('usb').hidden=!sound||!d.hubs?.length;
     if(sound){
+      el('ports').replaceChildren(...(d.hubs||[]).flatMap(h=>h.ports.map(p=>{
+        const row=document.createElement('div'), k=document.createElement('dt'), v=document.createElement('dd');
+        k.textContent=h.path+' · 端口 '+p.port;
+        const key=p.vid+':'+p.pid;
+        v.textContent=p.product ? ({'0403:6010':'双串口 · FTDI','0bda:8153':'千兆网卡 · Realtek'}[key]||p.product) :
+          p.state==='not attached'?'未连接':p.vid?key:p.state;
+        row.append(k,v);return row;
+      })));
       el('band').disabled=!!d.running;
       if(d.running && d.settings) for(const k of Object.keys(d.settings)) el(k).value=d.settings[k];
       text('samples',d.samples?d.samples+' 个采样点 · 声压 / Pa':'等待采集');
