@@ -12,17 +12,6 @@
 /home/robot/eai-teleop-studio
 ```
 
-数据目录不放在项目内，统一放到 `/home/robot/data`：
-
-```text
-/home/robot/data/datasets/robot               原始采集任务
-/home/robot/data/datasets/lerobot             LeRobot 数据集
-/home/robot/data/datasets/lerobot/packages    LeRobot 压缩包
-/home/robot/data/datasets/openpi              OpenPI 归一化工作目录
-/home/robot/data/datasets/training            训练数据集与运行态配置
-/home/robot/data/models/openpi_downloads      模型回传下载目录
-```
-
 项目内目录约定：
 
 ```text
@@ -66,7 +55,8 @@ source ~/.bashrc
 
 ```bash
 cd /home/robot
-git clone https://github.com/eaperisp/eai-teleop-studio eai-teleop-studio
+git clone -b feature/h2 https://github.com/eaperisp/eai-teleop-studio eai-teleop-studio
+cd eai-teleop-studio
 ```
 
 ## Python环境
@@ -115,7 +105,7 @@ cd /home/robot
 git clone https://github.com/unitreerobotics/unitree_sdk2_python.git
 cd /home/robot/unitree_sdk2_python
 conda activate teleop
-pip install -e .
+pip install -e . -i https://pypi.tuna.tsinghua.edu.cn/simple
 ```
 
 验证：
@@ -131,144 +121,6 @@ from vuer import Vuer
 print("numpy", numpy.__version__)
 print("imports ok")
 PY
-```
-安装 Inspire DFX：
-
-全新 Ubuntu 22.04 设备推荐直接执行自动部署脚本：
-
-```bash
-cd /home/robot/eai-teleop-studio
-bash scripts/setup_inspire_dfx.sh
-```
-
-脚本会安装编译依赖，检测并按需安装 C++ 版 `unitree_sdk2`，克隆 `DFX_inspire_service`，幂等应用 Ubuntu 22 fmt 补丁，清除 CMake 缓存中的 Conda 路径，强制使用系统编译器、Boost、fmt 和 spdlog，并编译、检查 `inspire_h1`。已有依赖且只需重新编译时执行：
-
-```bash
-bash scripts/setup_inspire_dfx.sh --skip-deps
-```
-
-以下为对应的手工部署步骤：
-
-手工编译原生 C++ 组件前，应先退出 Conda 环境，并确认 `CONDA_PREFIX` 为空；否则 CMake 可能缓存 Conda 中的 Boost、fmt 或 spdlog：
-
-```bash
-sudo apt update
-sudo apt install cmake -y \
-  build-essential g++ \
-  libboost-all-dev \
-  libspdlog-dev \
-  libyaml-cpp-dev \
-  libeigen3-dev \
-  libfmt-dev
-```
-安装 C++ 版 unitree_sdk2（DFX 服务的编译依赖）:
-```bash
-cd /home/robot
-
-git clone https://github.com/unitreerobotics/unitree_sdk2.git
-
-cmake -S unitree_sdk2 \
-  -B unitree_sdk2/build \
-  -DCMAKE_BUILD_TYPE=Release
-
-cmake --build unitree_sdk2/build -j6
-
-sudo cmake --install unitree_sdk2/build
-sudo ldconfig
-```
-- 全新设备安装
-```bash
-cd /home/robot/eai-teleop-studio
-bash scripts/setup_inspire_dfx.sh
-```
-
-- 已经有依赖的设备
-```bash
-cd /home/robot/eai-teleop-studio
-bash scripts/setup_inspire_dfx.sh --skip-deps
-```
-
-```bash
-cd /home/robot
-test -x /home/robot/DFX_inspire_service/build/inspire_h1
-```
-
-必须让 DFX 服务使用 Ubuntu 自带、与 `libspdlog-dev` 配套的 fmt。若 CMake 输出中的 `fmt_DIR` 指向 `/home/robot/miniconda3`，会混用 Conda fmt 与系统 spdlog，并出现 `basic_runtime is not a member of fmt`。可用以下命令确认：
-
-```bash
-grep '^fmt_DIR' DFX_inspire_service/build/CMakeCache.txt
-```
-
-
-
-### 数据转换服务 lerobot
-
-```bash
-conda create -n lerobot python=3.12 numpy=1.26.4 -y --override-channels -c conda-forge
-conda activate lerobot
-pip install "numpy==1.26.4" pillow tyro datasets==3.6.0 huggingface_hub safetensors lerobot==0.3.3
-pip check
-```
-
-验证：
-
-```bash
-conda activate lerobot
-python - <<'PY'
-import numpy
-import lerobot
-print("numpy:", numpy.__version__)
-print("lerobot:", getattr(lerobot, "__version__", "unknown"))
-try:
-    from lerobot.datasets.lerobot_dataset import LeRobotDataset
-except ImportError:
-    from lerobot.common.datasets.lerobot_dataset import LeRobotDataset
-print("LeRobotDataset ok")
-PY
-```
-
-## 日志规划
-
-服务日志放到 `logs/app/`：
-
-```text
-logs/app/xr-teleop-web.service.log
-logs/app/hand-web.service.log
-logs/app/teleimager-camera-capture.service.log
-logs/app/robot-sync-tool.service.log
-logs/app/robot_sync.log
-logs/app/h2_switch_flip_api_17002.log
-logs/app/h2_switch_flip_api_17002.nohup.out
-```
-
-这些常驻服务日志不在启动时追加时间戳。当前日志保持固定文件名，方便服务写入和 `tail -f`；历史日志由 logrotate 自动轮转、压缩并追加日期后缀。logrotate 只处理 `logs/app/*.log` 和 `logs/app/*.out`，不处理 `logs/system/` 和 `logs/tasks/`。
-
-默认轮转策略位于 `config/eai-teleop-studio.logrotate`。安装自启动服务时会自动安装到 `/etc/logrotate.d/eai-teleop-studio`。
-
-默认规则：
-
-```text
-每天检查，或单文件超过 50M 时轮转
-保留 14 份历史日志
-历史日志压缩
-使用 copytruncate，服务无需重启即可继续写当前日志
-```
-
-Web 平台业务日志按日期放到 `logs/system/teleop_YYYY-MM-DD.log`，灵巧手调试操作日志放到 `logs/system/hand_web_YYYY-MM-DD.log`。两者使用相同的日志格式。
-
-数据转换、归一化、OSS 上传/下载等任务日志按任务名和日期分目录：
-
-```text
-logs/tasks/<task_name>/YYYY-MM-DD/<job_kind>_<job_id>.log
-```
-
-拨闸 API 每次动作请求单独建目录，并自动只保留最近 20 个动作目录：
-
-```text
-logs/tasks/h2_switch_flip_api/YYYY-MM-DD/YYYYmmdd_HHMMSS_<task_id>/
-  vla.jsonl
-  stdout.out
-  debug_images/
 ```
 
 ## 相机服务
@@ -295,19 +147,12 @@ openssl req -x509 -nodes -newkey rsa:2048 -days 3650 \
   -keyout config/key.pem \
   -out config/cert.pem
 
-
-openssl req -x509 -nodes -newkey rsa:2048 -sha256 -days 3650 \
-  -keyout config/key.pem \
-  -out config/cert.pem \
-  -subj "/CN=192.168.60.60" \
-  -addext "subjectAltName=IP:192.168.60.60,DNS:robot"
-
 chmod 600 config/key.pem
 ```
 
 ```bash
-cp config/key.pem config/cert.pem ~/.config/xr_teleoperate/
 mkdir -p ~/.config/xr_teleoperate
+cp config/key.pem config/cert.pem ~/.config/xr_teleoperate/
 chmod 600 ~/.config/xr_teleoperate/key.pem
 ```
 
@@ -332,36 +177,33 @@ conda activate teleimager
 python tools/generate_h2_camera_config.py --list
 ```
 
-- 如果相机被占用
+#### 相机被占用或缺少视频节点
+
+在相机主机上预览所有 Orbbec Gemini 335（USB ID `2bc5:0800`）。即使 ROS 或 Orbbec SDK 占用了设备，导致 `--list` 看不到该相机，也能通过 USB 端口和序列号找到它。
+
 ```bash
-# 列出设备
-lsusb
-Bus 004 Device 003: ID 2bc5:0800 Orbbec 3D Technology International, Inc Orbbec Gemini 335
-Bus 004 Device 002: ID 2bc5:0800 Orbbec 3D Technology International, Inc Orbbec Gemini 335
-
-# 列出编号
-for d in /sys/bus/usb/devices/*; do
-  [ "$(cat "$d/idVendor" 2>/dev/null)" = "2bc5" ] || continue
-  [ "$(cat "$d/idProduct" 2>/dev/null)" = "0800" ] || continue
-  echo "设备=$d devnum=$(cat "$d/devnum") serial=$(cat "$d/serial" 2>/dev/null)"
-  find "$d" -type d -name video4linux -print
-done
-
-# 输出设备列表
-设备=/sys/bus/usb/devices/4-1 devnum=2 serial=CP0X663000FH
-设备=/sys/bus/usb/devices/4-2 devnum=3 serial=CP0X663000B7
-
-# 重新枚举 4-1
-echo -n '4-1' | sudo tee /sys/bus/usb/drivers/usb/unbind
-sleep 2
-echo -n '4-1' | sudo tee /sys/bus/usb/drivers/usb/bind
-
-# 再次检查相机
-v4l2-ctl --list-devices
-python tools/generate_h2_camera_config.py --list
+python tools/generate_h2_camera_config.py --reset-all --dry-run
 ```
 
-生成配置草稿：
+**重新枚举会中断所有匹配相机的画面。** 先停止依赖这些画面的机器人任务和采集，再执行以下命令。普通用户按提示输入 sudo 密码即可。
+
+```bash
+python tools/generate_h2_camera_config.py --reset-all
+```
+
+脚本逐台解绑 USB 设备，等待 2 秒后重新绑定，最后按序列号列出 RGB 和深度节点。它不会停止 ROS 节点、容器或修改配置。若仍显示 `usbfs` 占用，按输出的 `sudo fuser -v` 命令定位进程，确认可以停用该相机服务后再重试。任一设备重置失败或缺少视频节点时，命令返回非零状态。
+
+#### 生成配置草稿
+
+只为传入序列号的位置生成 RGB 配置。省略 `--depth` 时关闭所有深度流。例如只需要躯干彩色画面时，运行以下命令。
+
+```bash
+python tools/generate_h2_camera_config.py \
+  --torso-serial CP0X6630008H \
+  -o /tmp/cam_config_server.yaml
+```
+
+四路彩色画面，另开启头部和躯干深度流。
 
 ```bash
 python tools/generate_h2_camera_config.py \
@@ -378,29 +220,35 @@ python tools/generate_h2_camera_config.py \
   -o /tmp/cam_config_server.yaml
 ```
 
+四路 1920×1080 彩色画面，不开启深度流。
+
 ```bash
 python tools/generate_h2_camera_config.py \
   --head-serial CP0X663000B7 \
-  --torso-serial CP0X663000FH\
-  --depth head torso \
-  --depth-size 1280x800 \
+  --torso-serial CP0X6630008H \
+  --left-serial CP0N763000SN \
+  --right-serial CP0N763000AY \
   --color-size 1920x1080 \
   --allow-missing \
   -o /tmp/cam_config_server.yaml
 ```
-`--depth` 后可填写一个或多个位置；选中的 RGB-D 流默认启用 ZMQ，`--depth none` 不生成 RGB-D 配置。
 
-`--depth` 可选值：
-
-```text
-不传或 head       生成 4 路 RGB + 头部 RGB-D
-head torso        生成 4 路 RGB + 头部/腰部 RGB-D
-left right        生成 4 路 RGB + 左腕/右腕 RGB-D
-none              只生成 4 路 RGB
-all               生成 4 路 RGB + 头部/腰部/左腕/右腕 RGB-D
+```bash
+cp /tmp/cam_config_server.yaml teleop/teleimager/cam_config_server.yaml
+cat teleop/teleimager/cam_config_server.yaml
 ```
 
-如果现场只插了一部分相机，可以加 `--allow-missing` 生成草稿。确认无误后再覆盖正式配置：
+| 深度参数 | 生成的 RGB-D 配置 |
+| --- | --- |
+| 省略或 `--depth none` | 无 |
+| `--depth head` | 仅头部 |
+| `--depth head torso` | 头部和躯干 |
+| `--depth left right` | 左腕和右腕 |
+| `--depth all` | 所有已配置的相机 |
+
+`--roles` 可以进一步筛选传入的序列号。未指定序列号的位置会跳过，即使它出现在 `--depth` 中。生成的 RGB-D 流默认启用 ZMQ。
+
+使用 `--allow-missing` 可为已指定序列号但暂时离线的相机生成草稿。至少需要一个有效的角色和序列号，否则脚本会退出并保留原文件。确认草稿无误后再覆盖正式配置。
 
 ```bash
 cp teleop/teleimager/cam_config_server.yaml teleop/teleimager/cam_config_server.yaml.bak_$(date +%Y%m%d_%H%M%S)
@@ -1126,26 +974,4 @@ ps -o pid,ppid,pgid,stat,etime,%cpu,%mem,rss,vsz,cmd -C python
 
 ```bash
 sudo systemctl restart xr-teleop-web.service
-```
-
-### OSS 或转换记录很多后变慢
-
-任务日志已经按 `logs/tasks/<task_name>/<date>/` 分目录存放。页面运行态记录会保留必要索引，不应再扫描整个日志目录。若手工归档旧任务，只移动 `logs/tasks/<task_name>/` 下的历史日期目录即可。
-
-
-## 视频录制
-```bash
-# 后端启动
-cd /home/robot/eai-teleop-studio
-nohup /home/robot/miniconda3/envs/teleop/bin/python3 \
-  tools/promo_video_recorder.py \
-  --host 0.0.0.0 --port 18100 \
-  > logs/app/promo-video-recorder.log 2>&1 < /dev/null &
-  
-# 停止
-pkill -f 'tools/promo_video_recorder.py'
-
-
-# 访问
-http://192.168.7.107:18100/?v=2
 ```

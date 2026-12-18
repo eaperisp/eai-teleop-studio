@@ -4,21 +4,20 @@
 Typical workflow on the camera host:
 
     python tools/generate_h2_camera_config.py --list
+    python tools/generate_h2_camera_config.py --reset-all --dry-run
+    python tools/generate_h2_camera_config.py --reset-all
 
     python tools/generate_h2_camera_config.py \
-      --roles head torso \
       --head-serial CP0T263000BE \
       --torso-serial CPCBC530002E \
-      --left-serial CP0F463000HS \
-      --right-serial CP06563000E6 \
       --depth head torso \
       --color-size 640x480 \
       --head-depth-size 848x480 \
       -o teleop/teleimager/cam_config_server.yaml
 
-Use --depth none for RGB-only config, list one or more camera roles such as
---depth head torso, or use --depth all for all four RGB-D streams. Generated
-RGB-D streams are enabled for ZMQ by default.
+Only roles with a supplied serial number are generated. By default, output
+is RGB-only. Add --depth head torso for selected RGB-D streams, or use
+--depth all for every configured role. RGB-D streams use ZMQ by default.
 
 RGB streams default to fourcc YUYV with ZMQ (recorded) and WebRTC enabled.
 Use --fourcc / --head-fourcc ... to pick MJPG (needed above 640x480 on USB2
@@ -35,9 +34,12 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import os
 import re
+import shutil
 import subprocess
 import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
@@ -394,12 +396,128 @@ def print_node_list(nodes: list[VideoNode]) -> None:
             print(f"  sizes(all): {' | '.join(sizes)}")
 
 
+USB_DEVICES = Path("/sys/bus/usb/devices")
+USB_DRIVER = Path("/sys/bus/usb/drivers/usb")
+
+
+@dataclass(frozen=True)
+class GeminiCamera:
+    port: str
+    devnum: str
+    serial: str
+
+    def video_drivers(self) -> set[str]:
+        drivers = set()
+        for interface in USB_DEVICES.glob(f"{self.port}:*"):
+            if read_text(interface / "bInterfaceClass") == "0e":
+                try:
+                    drivers.add((interface / "driver").readlink().name)
+                except OSError:
+                    pass  # Interface detached or not yet bound.
+        return drivers
+
+
+def gemini_camera(device: Path) -> GeminiCamera | None:
+    # Match physical devices (including hub ports), never hubs or USB interfaces.
+    if not re.fullmatch(r"\d+-\d+(?:\.\d+)*", device.name):
+        return None
+    if read_text(device / "idVendor") != "2bc5" or read_text(device / "idProduct") != "0800":
+        return None
+    devnum = read_text(device / "devnum")
+    if not devnum.isdigit():
+        return None
+    return GeminiCamera(device.name, devnum, read_text(device / "serial"))
+
+
+def rebind_camera(camera: GeminiCamera, sudo: list[str]) -> None:
+    device = USB_DEVICES / camera.port
+
+    def write_driver(action: str) -> None:
+        # A different USB device may have been plugged into the port since discovery.
+        if gemini_camera(device) != camera:
+            raise RuntimeError(f"{camera.port} 设备已变化，跳过 {action}")
+        subprocess.run(
+            [*sudo, "tee", str(USB_DRIVER / action)],
+            input=camera.port, text=True, stdout=subprocess.DEVNULL, check=True,
+        )
+
+    # Also recover a camera left unbound by an earlier interrupted reset.
+    if (device / "driver").is_symlink():
+        write_driver("unbind")
+        try:
+            time.sleep(2)
+        finally:
+            write_driver("bind")
+    else:
+        write_driver("bind")
+
+
+def reset_all_cameras(dry_run: bool) -> int:
+    if not USB_DEVICES.is_dir():
+        print("需要在有 USB sysfs 的 Linux 相机主机上运行。", file=sys.stderr)
+        return 1
+    cameras = [camera for path in sorted(USB_DEVICES.iterdir()) if (camera := gemini_camera(path))]
+    if not cameras:
+        print("未找到 Orbbec Gemini 335 (2bc5:0800)。", file=sys.stderr)
+        return 1
+
+    for camera in cameras:
+        drivers = ",".join(sorted(camera.video_drivers())) or "-"
+        print(f"{camera.port} devnum={camera.devnum} serial={camera.serial or '-'} driver={drivers}")
+    if dry_run:
+        print(f"预览：共 {len(cameras)} 台 Gemini 335，未执行重新枚举。")
+        return 0
+
+    if not shutil.which("v4l2-ctl"):
+        print("缺少 v4l2-ctl，请先安装 v4l-utils。", file=sys.stderr)
+        return 1
+    print(f"将逐台重新枚举 {len(cameras)} 台 Gemini 335，现有视频流会中断。", flush=True)
+    sudo = [] if os.geteuid() == 0 else ["sudo"]
+    if sudo and (not shutil.which("sudo") or subprocess.run(["sudo", "-v"]).returncode):
+        print("需要 sudo 权限，未执行重新枚举。", file=sys.stderr)
+        return 1
+
+    failed = set()
+    for camera in cameras:
+        print(f"[reset] {camera.port} serial={camera.serial or '-'}", flush=True)
+        try:
+            rebind_camera(camera, sudo)
+        except (OSError, RuntimeError, subprocess.CalledProcessError) as exc:
+            print(f"[失败] {camera.port} {exc}", file=sys.stderr)
+            failed.add(camera.port)
+
+    # Allow udev to create nodes and background services to reclaim interfaces.
+    time.sleep(2)
+    if shutil.which("udevadm"):
+        subprocess.run(["udevadm", "settle", "--timeout=5"], check=False)
+    nodes = discover_video_nodes()
+    for camera in cameras:
+        matches = [n for n in nodes if camera.serial and n.serial_number == camera.serial]
+        rgb = next((n.path for n in matches if is_color_node(n)), "-")
+        depth = next((n.path for n in matches if is_depth_node(n)), "-")
+        print(f"{camera.port} serial={camera.serial or '-'} RGB={rgb} depth={depth}")
+        if "usbfs" in camera.video_drivers():
+            bus = int(camera.port.split("-")[0])
+            print(f"  USB 仍被占用，请检查 sudo fuser -v /dev/bus/usb/{bus:03d}/{int(camera.devnum):03d}")
+            failed.add(camera.port)
+        elif "-" in (rgb, depth):
+            print("  未检测到完整的 RGB 和深度节点，请用 --list 检查。")
+            failed.add(camera.port)
+    print(f"重新枚举并检测到 RGB 和深度节点：{len(cameras) - len(failed)}/{len(cameras)} 台。")
+    return 1 if failed else 0
+
+
 def make_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--list", action="store_true", help="Print detected video nodes and exit.")
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    actions = parser.add_mutually_exclusive_group()
+    actions.add_argument("--list", action="store_true", help="Print detected video nodes and exit.")
+    actions.add_argument("--reset-all", action="store_true",
+                         help="Rebind all Gemini 335 USB cameras (interrupts streams) and check RGB/depth nodes.")
+    parser.add_argument("--dry-run", action="store_true", help="Preview --reset-all targets without changing USB drivers.")
     parser.add_argument("-o", "--output", type=Path, help="Write generated YAML to this path. Defaults to stdout.")
     parser.add_argument("--date", default=dt.date.today().isoformat(), help="Date string for config header.")
-    parser.add_argument("--allow-missing", action="store_true", help="Generate preferred selectors even if a role is missing.")
+    parser.add_argument("--allow-missing", action="store_true",
+                        help="Allow offline cameras with a supplied serial. Omitted serials are always skipped.")
 
     parser.add_argument("--head-serial", help="Serial number for head_camera.")
     parser.add_argument("--torso-serial", help="Serial number for torso_camera.")
@@ -412,8 +530,8 @@ def make_parser() -> argparse.ArgumentParser:
         default=["all"],
         metavar="ROLE",
         help=(
-            "Camera roles to generate: head, torso, left, right, or all. "
-            "Multiple roles are supported, for example: --roles head torso. Default: all."
+            "Filter the supplied serials by role: head, torso, left, right, or all. "
+            "Default: all roles with a serial number."
         ),
     )
 
@@ -462,42 +580,24 @@ def make_parser() -> argparse.ArgumentParser:
         "--depth",
         nargs="+",
         choices=("none", "head", "torso", "left", "right", "all"),
-        default=["head"],
+        default=["none"],
         metavar="ROLE",
         help=(
             "RGB-D camera roles to generate and enable: none, head, torso, left, right, or all. "
-            "Multiple roles are supported, for example: --depth head torso. Default: head."
+            "Only configured roles are included. Example: --depth head torso. Default: none."
         ),
     )
     return parser
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    return make_parser().parse_args(argv)
-
-
-def required_serials(args: argparse.Namespace) -> dict[str, str | None]:
-    return {
-        "head_camera": args.head_serial,
-        "torso_camera": args.torso_serial,
-        "left_wrist_camera": args.left_serial,
-        "right_wrist_camera": args.right_serial,
-    }
-
-
-def selected_camera_names(value: str | list[str] | tuple[str, ...]) -> tuple[str, ...]:
-    values = {value} if isinstance(value, str) else set(value)
-    if "all" in values:
-        if len(values) > 1:
-            raise SystemExit("--roles all cannot be combined with other camera roles.")
-        return CAMERA_ORDER
-    role_names = {
-        "head": "head_camera",
-        "torso": "torso_camera",
-        "left": "left_wrist_camera",
-        "right": "right_wrist_camera",
-    }
-    return tuple(camera_name for camera_name in CAMERA_ORDER if camera_name in {role_names[role] for role in values})
+    parser = make_parser()
+    args = parser.parse_args(argv)
+    if args.dry_run and not args.reset_all:
+        parser.error("--dry-run requires --reset-all")
+    if args.reset_all and args.output:
+        parser.error("--reset-all cannot be combined with --output")
+    return args
 
 
 ROLE_ALIASES = {
@@ -508,37 +608,36 @@ ROLE_ALIASES = {
 }
 
 
+def selected_camera_names(value: str | list[str] | tuple[str, ...]) -> tuple[str, ...]:
+    values = {value} if isinstance(value, str) else set(value)
+    if "all" in values:
+        if len(values) > 1:
+            raise SystemExit("--roles all cannot be combined with other camera roles.")
+        return CAMERA_ORDER
+    selected = {ROLE_ALIASES[role] for role in values}
+    return tuple(name for name in CAMERA_ORDER if name in selected)
+
+
 def selected_depth_roles(value: str | list[str] | tuple[str, ...]) -> set[str]:
     values = {value} if isinstance(value, str) else set(value)
     if "none" in values and len(values) > 1:
         raise SystemExit("--depth none cannot be combined with other camera roles.")
     if "all" in values:
         return set(CAMERA_LABELS.values())
-    role_labels = {
-        "head": "head",
-        "torso": "torso",
-        "left": "left_wrist",
-        "right": "right_wrist",
-    }
-    return {role_labels[role] for role in values if role != "none"}
+    return {CAMERA_LABELS[ROLE_ALIASES[role]] for role in values if role != "none"}
 
 
 def build_config(args: argparse.Namespace, nodes: list[VideoNode]) -> list[tuple[str, dict[str, object]]]:
     camera_names = selected_camera_names(getattr(args, "roles", ["all"]))
-    serials = {name: serial for name, serial in required_serials(args).items() if name in camera_names}
+    role_names = {camera: role for role, camera in ROLE_ALIASES.items()}
+    serials = {}
+    for name in camera_names:
+        serial = (getattr(args, f"{role_names[name]}_serial", None) or "").strip()
+        if serial:
+            serials[name] = serial
+    if not serials:
+        raise SystemExit("Provide at least one selected camera serial: --head-serial, --torso-serial, --left-serial or --right-serial.")
     depth_roles = selected_depth_roles(args.depth)
-    selected_labels = {CAMERA_LABELS[name] for name in camera_names}
-    unselected_depth_roles = depth_roles - selected_labels
-    if unselected_depth_roles:
-        roles = ", ".join(sorted(unselected_depth_roles))
-        raise SystemExit(f"Depth roles are not enabled by --roles: {roles}.")
-    missing_roles = [name for name, serial in serials.items() if not serial]
-    if missing_roles and not args.allow_missing:
-        raise SystemExit(
-            "Missing role serials: "
-            + ", ".join(missing_roles)
-            + ". Pass --head-serial/--torso-serial/--left-serial/--right-serial, or use --allow-missing."
-        )
 
     blocks: list[tuple[str, dict[str, object]]] = []
     color_size_overrides = {
@@ -561,16 +660,15 @@ def build_config(args: argparse.Namespace, nodes: list[VideoNode]) -> list[tuple
     }
     no_zmq = {ROLE_ALIASES[role] for role in getattr(args, "no_zmq", None) or ()}
     no_webrtc = {ROLE_ALIASES[role] for role in getattr(args, "no_webrtc", None) or ()}
-    role_names = {camera: role for role, camera in ROLE_ALIASES.items()}
-    for camera_name in camera_names:
+    for camera_name, serial in serials.items():
         role = role_names[camera_name]
+        with_depth = CAMERA_LABELS[camera_name] in depth_roles
         color_fps = getattr(args, f"{role}_color_fps", None)
         depth_fps = getattr(args, f"{role}_depth_fps", None)
         color_fps = args.color_fps if color_fps is None else color_fps
         depth_fps = args.depth_fps if depth_fps is None else depth_fps
-        if min(color_fps, depth_fps) < 1:
+        if color_fps < 1 or (with_depth and depth_fps < 1):
             raise SystemExit(f"{role}: frame rates must be positive integers")
-        serial = serials[camera_name] or "UNKNOWN"
         color_size = color_size_overrides[camera_name] or args.color_size
         fourcc = fourcc_overrides[camera_name] or getattr(args, "fourcc", None) or "YUYV"
         color_node = pick_node(
@@ -621,7 +719,7 @@ def build_config(args: argparse.Namespace, nodes: list[VideoNode]) -> list[tuple
             )
         )
 
-        if CAMERA_LABELS[camera_name] in depth_roles:
+        if with_depth:
             rgbd_name = rgbd_name_for_color(camera_name)
             depth_size = depth_size_overrides[camera_name] or args.depth_size
             depth_node = pick_node(
@@ -676,6 +774,8 @@ def build_config(args: argparse.Namespace, nodes: list[VideoNode]) -> list[tuple
 
 def main() -> int:
     args = parse_args()
+    if args.reset_all:
+        return reset_all_cameras(args.dry_run)
     nodes = discover_video_nodes()
     if args.list:
         print_node_list(nodes)
