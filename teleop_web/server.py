@@ -513,9 +513,11 @@ def validate_device(raw: Any) -> dict[str, Any]:
     device["ik_replay_live_fps"] = ik_replay_live_fps
     left_active = device["left_ee"] not in PASSIVE_END_EFFECTORS
     right_active = device["right_ee"] not in PASSIVE_END_EFFECTORS
-    if device["input_mode"] == "controller" and (left_active or right_active):
-        raise ValidationError("手柄模式不支持灵巧手；请将末端执行器设为不控制，或改用手部追踪模式")
     active_types = {value for value in (device["left_ee"], device["right_ee"]) if value not in PASSIVE_END_EFFECTORS}
+    if device["input_mode"] == "controller" and active_types - {"dex1"}:
+        raise ValidationError("手柄模式不支持该灵巧手，请选择 Dex1 或改用手部追踪模式")
+    if "dex1" in active_types and device["motor_button_control"]:
+        raise ValidationError("Dex1 与电机按键控制不能同时启用")
     if len(active_types) > 1:
         raise ValidationError("左右末端执行器必须一致，或一侧主动、一侧被动；不支持两个不同主动末端")
     if left_active != right_active and next(iter(active_types), None) not in SINGLE_SIDE_ACTIVE_END_EFFECTORS:
@@ -2745,7 +2747,12 @@ class TeleopManager:
             config = saved["device"]["config"]
             migrated = False
             old_network_interface = config.get("network_interface")
-            if old_network_interface in LEGACY_NETWORK_INTERFACES and old_network_interface != DEFAULT_NETWORK_INTERFACE:
+            # eth0 is the onboard G1-D DDS link. Never migrate an existing
+            # interface to a missing desktop NIC.
+            if (old_network_interface in LEGACY_NETWORK_INTERFACES
+                    and old_network_interface != DEFAULT_NETWORK_INTERFACE
+                    and not (Path("/sys/class/net") / old_network_interface).exists()
+                    and (Path("/sys/class/net") / DEFAULT_NETWORK_INTERFACE).exists()):
                 config["network_interface"] = DEFAULT_NETWORK_INTERFACE
                 migrated = True
                 self.logger.write(
@@ -4130,6 +4137,12 @@ class TeleopManager:
             exit_code=exit_code,
         )
 
+    def _validate_twist_poses(self):
+        try:
+            resolve_poses(self.hand_debug.poses)
+        except ValueError as exc:
+            raise ValidationError(str(exc)) from exc
+
     def set_twist_mode(self, payload):
         if type(payload.get("enabled")) is not bool:
             raise ValidationError("enabled 必须为布尔值")
@@ -4143,7 +4156,7 @@ class TeleopManager:
             raw = dict(record["config"], twist_switch_mode=payload["enabled"])
             record["config"] = validate_device(raw)
             if payload["enabled"]:
-                resolve_poses(self.hand_debug.poses)
+                self._validate_twist_poses()
             self._save_store(store)
             return self.state()
 
@@ -4170,7 +4183,7 @@ class TeleopManager:
     def _check_twist_ready(self):
         if self.hand_debug.service.status().get("connected"):
             raise ValidationError("请先断开本页手动调试连接，拧开关模式通过 18089 机械手平台控制")
-        resolve_poses(self.hand_debug.poses)
+        self._validate_twist_poses()
         try:
             with urllib.request.urlopen("http://127.0.0.1:18089/api/twist/status", timeout=2) as response:
                 status = json.load(response)
@@ -5431,6 +5444,15 @@ class TeleopManager:
     def _camera_config_busy_reason(self) -> str | None:
         if self.process is not None and self.process.poll() is None:
             return "遥操/采集任务正在运行，请先结束任务再修改相机配置或重启相机服务"
+        device = (self._load_store().get("device") or {}).get("config") or {}
+        if device.get("arm", "H2") != "H2":
+            return "本页仅管理 H2 盒子相机。G1 和 G1-D 请使用 Teleimager 相机预览与设置。"
+        from teleimager.configuration import resolve_config
+
+        if resolve_config().resolve() != CAM_CONFIG_SERVER_FILE.resolve():
+            return "当前 Teleimager 使用独立配置，请在对应的 Teleimager 控制台修改。"
+        if camera_manager.service_state("eai-teleimager.service")["active"] in {"active", "activating"}:
+            return "本体相机服务正在运行，请使用本体 Teleimager 控制台。"
         try:
             result = subprocess.run(["pgrep", "-f", "teleop_hand_and_arm.py"], capture_output=True, text=True, timeout=3)
         except (OSError, subprocess.SubprocessError):
@@ -5494,7 +5516,7 @@ class TeleopManager:
         return self._generate_camera_config(raw)
 
     def camera_config_save(self, raw: Any) -> dict[str, Any]:
-        with self._camera_config_lock:
+        with self._camera_config_lock, self._lock:
             busy = self._camera_config_busy_reason()
             if busy:
                 raise ValidationError(busy)
@@ -5503,6 +5525,13 @@ class TeleopManager:
                 raise ValidationError("配置有错误，无法保存: " + "；".join(result["errors"]))
             if raw.get("yaml") != result["yaml"]:
                 raise ValidationError("相机状态或选项已变化，请重新预览后再保存")
+            import yaml
+            from teleimager.configuration import validate_config
+
+            try:
+                validate_config(yaml.safe_load(result["yaml"]))
+            except (ValueError, yaml.YAMLError) as exc:
+                raise ValidationError(f"Teleimager 配置未通过检查，未保存。{exc}") from exc
             backup = camera_manager.backup_and_write(CAM_CONFIG_SERVER_FILE, CAM_CONFIG_BACKUP_DIR, result["yaml"])
             self.logger.write(
                 "info",

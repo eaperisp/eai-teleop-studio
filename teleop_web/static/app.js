@@ -1,5 +1,6 @@
 ﻿const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
+$('#dex1Link').href = 'https://' + location.hostname + ':18091/';
 let appState = {device: null, tasks: [], process: {}, teleop: {}};
 let activeTaskId = null;
 let deviceFormDirty = false;
@@ -2622,7 +2623,8 @@ function syncEndEffector() {
     deviceFormDirty = true;
   }
   const hasActiveEndEffector = [leftEe, rightEe].some(isActive);
-  if (hasActiveEndEffector && form.elements.input_mode.value === 'controller') {
+  const hasDex1 = [leftEe, rightEe].includes('dex1');
+  if (hasActiveEndEffector && !hasDex1 && form.elements.input_mode.value === 'controller') {
     form.elements.input_mode.value = 'hand';
     deviceFormDirty = true;
   }
@@ -2636,6 +2638,8 @@ function syncEndEffector() {
   const sameEndEffector = leftEe === rightEe;
   $('#eeHint').textContent=hasMotorEndEffector
     ? '电机使用 PICO 手柄模式；trigger/squeeze 长按转动，松开停止'
+    : hasDex1
+    ? 'Dex1 支持手部捏合或手柄模式。手柄模式按住侧握键，用扳机控制闭合程度'
     : hasActiveEndEffector
     ? '主动末端需要 hand；左右主动末端必须一致，或一侧主动、一侧被动'
     : '不控制/橡胶手不会发送末端控制命令';

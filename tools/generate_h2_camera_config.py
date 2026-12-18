@@ -450,6 +450,9 @@ def make_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--color-fps", type=int, default=30)
     parser.add_argument("--depth-fps", type=int, default=30)
+    for role in ROLE_ALIASES:
+        parser.add_argument(f"--{role}-color-fps", type=int, help=f"Override RGB frame rate for {role}.")
+        parser.add_argument(f"--{role}-depth-fps", type=int, help=f"Override depth frame rate for {role}.")
 
     parser.add_argument("--prefer-color-interface", default="1.4")
     parser.add_argument("--prefer-color-index", type=int, default=0)
@@ -558,7 +561,15 @@ def build_config(args: argparse.Namespace, nodes: list[VideoNode]) -> list[tuple
     }
     no_zmq = {ROLE_ALIASES[role] for role in getattr(args, "no_zmq", None) or ()}
     no_webrtc = {ROLE_ALIASES[role] for role in getattr(args, "no_webrtc", None) or ()}
+    role_names = {camera: role for role, camera in ROLE_ALIASES.items()}
     for camera_name in camera_names:
+        role = role_names[camera_name]
+        color_fps = getattr(args, f"{role}_color_fps", None)
+        depth_fps = getattr(args, f"{role}_depth_fps", None)
+        color_fps = args.color_fps if color_fps is None else color_fps
+        depth_fps = args.depth_fps if depth_fps is None else depth_fps
+        if min(color_fps, depth_fps) < 1:
+            raise SystemExit(f"{role}: frame rates must be positive integers")
         serial = serials[camera_name] or "UNKNOWN"
         color_size = color_size_overrides[camera_name] or args.color_size
         fourcc = fourcc_overrides[camera_name] or getattr(args, "fourcc", None) or "YUYV"
@@ -602,7 +613,7 @@ def build_config(args: argparse.Namespace, nodes: list[VideoNode]) -> list[tuple
                     usb_interface=usb_interface,
                     video_index=video_index,
                     image_shape=size_to_shape(color_size),
-                    fps=args.color_fps,
+                    fps=color_fps,
                     fourcc=fourcc,
                     enable_zmq=camera_name not in no_zmq,
                     enable_webrtc=camera_name not in no_webrtc,
@@ -653,9 +664,9 @@ def build_config(args: argparse.Namespace, nodes: list[VideoNode]) -> list[tuple
                             usb_interface=depth_interface,
                             video_index=depth_index,
                             image_shape=size_to_shape(depth_size),
-                            fps=args.depth_fps,
+                            fps=depth_fps,
                         ),
-                        fps=min(args.color_fps, args.depth_fps),
+                        fps=min(color_fps, depth_fps),
                     ),
                 )
             )

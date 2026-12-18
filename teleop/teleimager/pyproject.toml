@@ -21,6 +21,8 @@ server = [
     "aiohttp",
     "aiortc",
     "pupil-labs-uvc",
+    "psutil",
+    "av",
 ]
 
 [project.urls]
@@ -28,6 +30,9 @@ Homepage = "https://github.com/unitreerobotics/teleimager"
 
 [tool.setuptools]
 package-dir = {"" = "src"}
+
+[tool.setuptools.package-data]
+teleimager = ["profiles/*.yaml", "console/*.html", "console/*.js", "console/*.css"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
@@ -38,4 +43,5 @@ build-backend = "setuptools.build_meta"
 
 [project.scripts]
 teleimager-server = "teleimager.image_server:main"
+teleimager-cameras = "teleimager.cameras:main"
 teleimager-client = "teleimager.image_client:main"

@@ -46,6 +46,7 @@ def make_controller_receiver():
     receiver.motion_data_ready_shared = Value("b", False, lock=True)
     receiver.motion_data_last_update_shared = Value("d", 0.0, lock=True)
     receiver.motion_data_stale_timeout = 0.5
+    receiver.grip_samples = {side: Array("d", 3) for side in ("left", "right")}
     for side in ("left", "right"):
         for name in ("trigger", "squeeze", "thumbstick", "aButton", "bButton"):
             setattr(receiver, f"{side}_ctrl_{name}_shared", Value("b", False, lock=True))
@@ -96,6 +97,18 @@ class MotionPayloadTests(unittest.TestCase):
         asyncio.run(receiver.on_controller_move(Event({}), None))
 
         self.assertFalse(receiver.motion_data_ready_shared.value)
+
+    def test_grip_samples_only_follow_valid_corresponding_side(self):
+        receiver = make_controller_receiver()
+        state = dict(squeeze=True, triggerValue=.85)
+        event = types.SimpleNamespace(value=dict(left=list(range(16)), leftState=state, rightState=state))
+        asyncio.run(receiver.on_controller_move(event, None))
+        self.assertGreater(receiver.grip_samples["left"][0], 0)
+        self.assertEqual(receiver.grip_samples["left"][1:], [.85, 1.])
+        self.assertEqual(receiver.grip_samples["right"][0], 0)
+        event.value.pop("leftState")
+        asyncio.run(receiver.on_controller_move(event, None))
+        self.assertEqual(receiver.grip_samples["left"][0], 0)
 
     def test_motion_ready_expires_when_controller_updates_stop(self):
         receiver = make_controller_receiver()

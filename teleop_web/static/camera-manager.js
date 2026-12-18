@@ -92,6 +92,9 @@
       const ports = state.scan.ports[role];
       const portLine = `ZMQ ${ports.zmq_port} · WebRTC ${ports.webrtc_port} · RGBD ${ports.rgbd_zmq_port}`;
       if (!choice?.serial) {
+        if (state.scan.roles?.[role]?.serial === 'UNKNOWN') {
+          return `<div class="cam-role unused"><h3>${esc(label(role))}</h3><p class="cam-hint warn">尚未绑定序列号。请在上方选择实际设备，否则保存时将省略此角色。</p></div>`;
+        }
         return `<div class="cam-role unused"><div class="cam-role-head"><h3>${esc(label(role))}</h3><span class="cam-tag off">未使用</span></div><p class="cam-muted">${portLine}</p><p class="cam-muted">在上方表格中把相机分配到此角色</p></div>`;
       }
       const camera = cameraBySerial(choice.serial);
@@ -107,6 +110,8 @@
         <div class="cam-role-head"><h3>${esc(label(role))}</h3><span class="cam-tag ${camera?.online ? 'ok' : 'off'}">${esc(choice.serial)}${camera?.online ? '' : ' · 离线'}</span></div>
         <p class="cam-muted">${portLine}${recordLine ? ` · ${recordLine}` : ''}</p>
         <div class="cam-role-grid">
+          <label><span>彩色帧率 (FPS)</span><input type="number" min="1" step="1" data-field="color_fps" value="${esc(choice.color_fps ?? 30)}"></label>
+          <label><span>深度帧率 (FPS)</span><input type="number" min="1" step="1" data-field="depth_fps" value="${esc(choice.depth_fps ?? 30)}" ${choice.depth ? '' : 'disabled'}></label>
           <label><span>彩色格式</span><select data-field="fourcc">${Object.keys(formats).map(fmt => `<option ${fmt === choice.fourcc ? 'selected' : ''}>${esc(fmt)}</option>`).join('')}</select></label>
           <label><span>彩色分辨率</span><select data-field="color_size">${sizes.map(size => `<option ${size === choice.color_size ? 'selected' : ''}>${esc(size)}</option>`).join('')}</select></label>
           <label><span>深度分辨率</span><select data-field="depth_size" ${choice.depth ? '' : 'disabled'}>${depthSizes.map(size => `<option ${size === choice.depth_size ? 'selected' : ''}>${esc(size)}</option>`).join('')}</select></label>
@@ -123,7 +128,8 @@
       const role = card.dataset.role;
       card.querySelectorAll('[data-field]').forEach(input => input.addEventListener('change', () => {
         const choice = state.roles[role];
-        choice[input.dataset.field] = input.type === 'checkbox' ? input.checked : input.value;
+        choice[input.dataset.field] = input.type === 'checkbox' ? input.checked :
+          input.type === 'number' ? input.valueAsNumber : input.value;
         fitChoice(choice, cameraBySerial(choice.serial));
         renderRoles();
         invalidatePreview();

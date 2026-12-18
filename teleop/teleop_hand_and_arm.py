@@ -18,6 +18,7 @@ parent_dir = os.path.dirname(current_dir)
 for import_dir in (
     parent_dir,
     os.path.join(current_dir, "teleimager", "src"),
+    os.path.join(current_dir, "televuer", "src"),
     os.path.join(current_dir, "robot_control", "dex-retargeting", "src"),
 ):
     if import_dir not in sys.path:
@@ -513,8 +514,14 @@ if __name__ == '__main__':
         raise ValueError(f"Unsupported left end effector: {left_ee}")
     if right_ee_active and right_ee not in ACTIVE_EE:
         raise ValueError(f"Unsupported right end effector: {right_ee}")
-    if args.input_mode == "controller" and (left_ee_active or right_ee_active):
-        raise ValueError("Controller input mode does not support active end-effector control.")
+    if args.input_mode == "controller" and ({left_ee, right_ee} & ACTIVE_EE) - {"dex1"}:
+        raise ValueError("Only Dex1 supports controller input among active end effectors.")
+    if "dex1" in (left_ee, right_ee) and ("motor" in (left_ee, right_ee) or args.motor_button_control):
+        raise ValueError("Dex1 requires exclusive use of grip and trigger buttons.")
+    if args.twist_switch_mode and (
+        args.input_mode != "controller" or left_ee not in ("none", "rubber") or right_ee not in PASSIVE_END_EFFECTORS
+    ):
+        raise ValueError("拧开关模式需要手柄输入，左侧选择无/橡胶手（由机械手平台控制 Revo2），右侧无/橡胶手/电机")
     active_ee_set = {ee for ee in (left_ee, right_ee) if ee not in PASSIVE_EE}
     if len(active_ee_set) > 1:
         raise ValueError(f"End effectors must match, or use one active side with one passive side; mixed active end effectors are not supported: left={left_ee}, right={right_ee}")
@@ -544,13 +551,19 @@ if __name__ == '__main__':
     ik_replay_pusher = None
     motor_button_controller = None
     twist_client = None
+    gripper_ctrl = None
 
     try:
         # setup dds communication domains id
-        if args.sim:
-            ChannelFactoryInitialize(1, networkInterface=args.network_interface)
+        if args.ee == "dex1":
+            from teleop.robot_control.dex1 import Dex1, init_dds
+            init_dds(args.network_interface, domain=1 if args.sim else 0)
+            sides = [side for side, active in (("left", left_ee_active), ("right", right_ee_active)) if active]
+            gripper_ctrl = Dex1(sides, simulation=args.sim)
+            gripper_ctrl.acquire()
+            gripper_ctrl.wait_ready()  # fail before starting arm control
         else:
-            ChannelFactoryInitialize(0, networkInterface=args.network_interface)
+            ChannelFactoryInitialize(1 if args.sim else 0, networkInterface=args.network_interface)
 
         # ipc communication mode. client usage: see utils/ipc.py
         if args.ipc:
@@ -642,8 +655,6 @@ if __name__ == '__main__':
         )
         motor_button_controller.right_only = args.twist_switch_mode
         if args.twist_switch_mode:
-            if args.input_mode != "controller" or left_ee not in ("none", "rubber") or right_ee not in PASSIVE_END_EFFECTORS:
-                raise ValueError("拧开关模式需要手柄输入，左侧选择无/橡胶手（由机械手平台控制 Revo2），右侧无/橡胶手/电机")
             twist_client = TwistClient(logger=logger_mp)
         if args.motor_button_control and args.input_mode != "controller":
             logger_mp.warning("PICO motor button control is ignored because input_mode is not controller.")
@@ -733,16 +744,6 @@ if __name__ == '__main__':
             hand_ctrl = Dex3_1_Controller(left_hand_pos_array, right_hand_pos_array, dual_hand_data_lock, 
                                           dual_hand_state_array, dual_hand_action_array, simulation_mode=args.sim, xr_motion_data_ready_in=xr_motion_data_ready,
                                           enable_left=left_ee_active, enable_right=right_ee_active)
-        elif args.ee == "dex1":
-            from teleop.robot_control.robot_hand_unitree import Dex1_1_Gripper_Controller
-            left_gripper_value = Value('d', 0.0, lock=True)        # [input]
-            right_gripper_value = Value('d', 0.0, lock=True)       # [input]
-            dual_gripper_data_lock = Lock()
-            dual_gripper_state_array = Array('d', 2, lock=False)   # current left, right gripper state(2) data.
-            dual_gripper_action_array = Array('d', 2, lock=False)  # current left, right gripper action(2) data.
-            gripper_ctrl = Dex1_1_Gripper_Controller(left_gripper_value, right_gripper_value, dual_gripper_data_lock, 
-                                                     dual_gripper_state_array, dual_gripper_action_array, simulation_mode=args.sim, xr_motion_data_ready_in=xr_motion_data_ready,
-                                                     enable_left=left_ee_active, enable_right=right_ee_active)
         elif args.ee == "inspire_dfx":
             from teleop.robot_control.robot_hand_inspire import Inspire_Controller_DFX
             left_hand_pos_array = Array('d', 75, lock = True)      # [input]
@@ -928,18 +929,9 @@ if __name__ == '__main__':
                     right_gripper_trigger_in.value = tele_data.right_ctrl_triggerValue
                 with right_gripper_squeeze_in.get_lock():
                     right_gripper_squeeze_in.value = tele_data.right_ctrl_squeezeValue
-            elif args.ee == "dex1" and args.input_mode == "controller":
-                with left_gripper_value.get_lock():
-                    left_gripper_value.value = tele_data.left_ctrl_triggerValue
-                with right_gripper_value.get_lock():
-                    right_gripper_value.value = tele_data.right_ctrl_triggerValue
-            elif args.ee == "dex1" and args.input_mode == "hand":
-                with left_gripper_value.get_lock():
-                    left_gripper_value.value = tele_data.left_hand_pinchValue
-                with right_gripper_value.get_lock():
-                    right_gripper_value.value = tele_data.right_hand_pinchValue
-            else:
-                pass
+            elif args.ee == "dex1":
+                gripper_state = gripper_ctrl.xr_step(
+                    tv_wrapper.tvuer.grip_samples, args.input_mode, tele_data.motion_data_ready)
             with xr_motion_data_ready.get_lock():
                 xr_motion_data_ready.value = tele_data.motion_data_ready
             if args.record:
@@ -1047,23 +1039,14 @@ if __name__ == '__main__':
                         right_hand_action = dual_hand_action_array[-7:] if right_ee_active else []
                         current_body_state = []
                         current_body_action = []
-                elif args.ee == "dex1" and args.input_mode == "hand":
-                    with dual_gripper_data_lock:
-                        left_ee_state = [dual_gripper_state_array[0]] if left_ee_active else []
-                        right_ee_state = [dual_gripper_state_array[1]] if right_ee_active else []
-                        left_hand_action = [dual_gripper_action_array[0]] if left_ee_active else []
-                        right_hand_action = [dual_gripper_action_array[1]] if right_ee_active else []
-                        current_body_state = []
-                        current_body_action = []
-                elif args.ee == "dex1" and args.input_mode == "controller":
-                    with dual_gripper_data_lock:
-                        left_ee_state = [dual_gripper_state_array[0]]
-                        right_ee_state = [dual_gripper_state_array[1]]
-                        left_hand_action = [dual_gripper_action_array[0]]
-                        right_hand_action = [dual_gripper_action_array[1]]
+                elif args.ee == "dex1":
+                    left_ee_state, left_hand_action = gripper_ctrl.record(gripper_state, "left")
+                    right_ee_state, right_hand_action = gripper_ctrl.record(gripper_state, "right")
+                    current_body_state, current_body_action = [], []
+                    if args.input_mode == "controller":
                         current_body_state = arm_ctrl.get_current_motor_q().tolist()
-                        current_body_action = [-tele_data.left_ctrl_thumbstickValue[1]  * 0.3,
-                                               -tele_data.left_ctrl_thumbstickValue[0]  * 0.3,
+                        current_body_action = [-tele_data.left_ctrl_thumbstickValue[1] * 0.3,
+                                               -tele_data.left_ctrl_thumbstickValue[0] * 0.3,
                                                -tele_data.right_ctrl_thumbstickValue[0] * 0.3]
                 elif (args.ee == "inspire_dfx" or args.ee == "inspire_ftp" or args.ee == "brainco") and args.input_mode == "hand":
                     with dual_hand_data_lock:
@@ -1202,6 +1185,8 @@ if __name__ == '__main__':
     finally:
         if twist_client is not None:
             twist_client.close()
+        if gripper_ctrl is not None:
+            gripper_ctrl.close()
         try:
             if motor_button_controller is not None:
                 motor_button_controller.stop()

@@ -38,7 +38,8 @@ NODES = [
 
 def cli_yaml(argv):
     with contextlib.redirect_stderr(io.StringIO()):
-        return gen.render_config(gen.build_config(gen.parse_args(argv), NODES), "2026-10-19")
+        args = gen.parse_args(argv)
+        return gen.render_config(gen.build_config(args, NODES), args.date)
 
 
 class SummarizeCamerasTests(unittest.TestCase):
@@ -82,7 +83,40 @@ class RolesTests(unittest.TestCase):
         import yaml
 
         result = cm.generate(roles, NODES, date="2026-10-19")
-        self.assertEqual(cm.roles_from_config(yaml.safe_load(result["yaml"])), roles)
+        self.assertEqual(cm.roles_from_config(yaml.safe_load(result["yaml"])), cm.normalize_roles(roles))
+
+    def test_mixed_fps_survive_web_and_cli_round_trip(self):
+        import yaml
+        roles = {
+            "head": {"serial": "CAM_USB3", "color_size": "1920x1080", "depth": True, "depth_fps": 25},
+            "left": {"serial": "CAM_USB2", "color_size": "1280x720", "fourcc": "MJPG", "color_fps": 15},
+        }
+        result = cm.generate(roles, NODES, date="2026-12-18")
+        config = yaml.safe_load(result["yaml"])
+        self.assertEqual(config["head_camera"]["fps"], 30)
+        self.assertEqual(config["left_wrist_camera"]["fps"], 15)
+        self.assertEqual(config["head_rgbd_camera"]["fps"], 25)
+        self.assertEqual(cm.roles_from_config(config), cm.normalize_roles(roles))
+        self.assertEqual(result["yaml"], cli_yaml(result["argv"]))
+
+    def test_disabled_torso_placeholder_does_not_claim_active_wrist(self):
+        config = {
+            "torso_camera": {"serial_number": "shared", "enable_zmq": False, "enable_webrtc": False},
+            "left_wrist_camera": {"serial_number": "shared", "enable_zmq": True, "fps": 15},
+        }
+        roles = cm.normalize_roles(cm.roles_from_config(config))
+        self.assertEqual(list(roles), ["left"])
+        self.assertEqual(roles["left"]["color_fps"], 15)
+        config["torso_camera"]["enable_webrtc"] = True
+        with self.assertRaises(cm.CameraConfigError):
+            cm.normalize_roles(cm.roles_from_config(config))
+
+    def test_invalid_rate_and_empty_output_are_rejected(self):
+        head = {"serial": "A", "color_size": "640x480", "zmq": False, "webrtc": False}
+        for rate in (False, 0, -1, 15.2):
+            with self.assertRaises(cm.CameraConfigError):
+                cm.normalize_roles({"head": dict(head, color_fps=rate)})
+        self.assertTrue(cm.generate({"head": head}, [], date="2026-12-18")["errors"])
 
 
 class CheckRolesTests(unittest.TestCase):

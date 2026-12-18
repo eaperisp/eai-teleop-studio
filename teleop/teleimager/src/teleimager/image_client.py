@@ -21,6 +21,8 @@
 import cv2
 import time
 import contextlib
+import hashlib
+import tempfile
 import json
 import queue
 import threading
@@ -37,6 +39,28 @@ logger_mp.setLevel(logging_mp.INFO)
 # ========================================================
 # Utility tools
 # ========================================================
+class LatestQueue:
+    """One pending item. A producer never waits for a slow consumer to drain it."""
+
+    def __init__(self):
+        self._ready = threading.Condition()
+        self._items = deque(maxlen=1)
+
+    def put_nowait(self, item):
+        with self._ready:
+            self._items.append(item)
+            self._ready.notify()
+
+    def get(self, timeout=None):
+        with self._ready:
+            if not self._ready.wait_for(lambda: self._items, timeout):
+                raise queue.Empty
+            return self._items.pop()
+
+    def get_nowait(self):
+        return self.get(timeout=0)
+
+
 class TripleRingBuffer:
     def __init__(self):
         self.buffer = [None, None, None]
@@ -99,7 +123,7 @@ class SimpleFPSMonitor:
 class ZMQ_PublisherThread(threading.Thread):
     """Thread that owns a PUB socket and handles publishing via a queue."""
 
-    def __init__(self, port: int, host: str = "0.0.0.0", context: Optional[zmq.Context] = None):
+    def __init__(self, port: int, host: str = "0.0.0.0", context: Optional[zmq.Context] = None, *, conflate=False):
         """Initialize publisher thread.
 
         Args:
@@ -112,7 +136,9 @@ class ZMQ_PublisherThread(threading.Thread):
         self._context = context
         self._socket = None
         self._running = True
-        self._queue = queue.Queue(maxsize=10)  # Limit queue size to prevent memory issues
+        self._queue = LatestQueue()
+        self._conflate = conflate
+        self._error = None
         self._started = threading.Event()
 
     def send(self, data: Any) -> None:
@@ -128,19 +154,18 @@ class ZMQ_PublisherThread(threading.Thread):
         elif not isinstance(data, (bytes, bytearray, memoryview)):
             raise TypeError(f"PublisherThread expects bytes, got {type(data)}")
 
-        try:
-            self._queue.put_nowait(data)
-        except queue.Full:
-            logger_mp.warning(f"Publisher queue full for {self._host}:{self._port}, dropping message")
-        except Exception as e:
-            logger_mp.error(f"Error serializing data for publisher: {e}")
+        # Replace the entire pending message, never individual RGB-D parts.
+        if self._conflate and isinstance(data, tuple):
+            raise ValueError("Cannot conflate multipart messages")
+        if not self._running:
+            return
+        self._queue.put_nowait(data)
 
     def stop(self) -> None:
         """Stop the publisher thread gracefully."""
         self._running = False
         # Put a sentinel value(None) to unblock the queue if needed
-        with contextlib.suppress(queue.Full):
-            self._queue.put_nowait(None)
+        self._queue.put_nowait(None)
         self.join(timeout=1)
         if self.is_alive():
             logger_mp.warning("Publisher thread did not stop gracefully")
@@ -150,7 +175,12 @@ class ZMQ_PublisherThread(threading.Thread):
         try:
             # Create socket in the worker thread
             self._socket = self._context.socket(zmq.PUB)
-            self._socket.setsockopt(zmq.SNDHWM, 1)  # Only keep latest message
+            if self._conflate:
+                self._socket.setsockopt(zmq.CONFLATE, 1)
+            self._socket.setsockopt(zmq.SNDHWM, 1)
+            for network in os.getenv("TELEIMAGER_ZMQ_ALLOW", "").split(","):
+                if network.strip():
+                    self._socket.setsockopt(zmq.TCP_ACCEPT_FILTER, network.strip().encode("ascii"))
             self._socket.setsockopt(zmq.LINGER, 0)
             self._socket.bind(f"tcp://{self._host}:{self._port}")
 
@@ -185,6 +215,8 @@ class ZMQ_PublisherThread(threading.Thread):
                     break
 
         except Exception as e:
+            self._error = e
+            self._started.set()
             logger_mp.error(f"Failed to initialize publisher socket: {e}")
         finally:
             # Ensure socket is closed when thread exits
@@ -197,7 +229,10 @@ class ZMQ_PublisherThread(threading.Thread):
 
     def wait_for_start(self, timeout: float = 1.0) -> bool:
         """Wait until socket context is ready"""
-        return self._started.wait(timeout=timeout)
+        ready = self._started.wait(timeout=timeout)
+        if self._error:
+            raise ConnectionError(str(self._error)) from self._error
+        return ready
 
 class ZMQ_PublisherManager:
     """Centralized management of ZMQ publishers"""
@@ -208,11 +243,12 @@ class ZMQ_PublisherManager:
     _running = True
 
     def __init__(self):
+        self._publisher_threads = {}
         self._context = zmq.Context()
 
-    def _create_publisher_thread(self, port: int, host: str = "0.0.0.0") -> ZMQ_PublisherThread:
+    def _create_publisher_thread(self, port: int, host: str = "0.0.0.0", *, multipart=False) -> ZMQ_PublisherThread:
         try:
-            publisher_thread = ZMQ_PublisherThread(port, host, self._context)
+            publisher_thread = ZMQ_PublisherThread(port, host, self._context, conflate=not multipart)
             publisher_thread.start()
             # Wait for the thread to start and socket to be ready
             if not publisher_thread.wait_for_start(timeout=5.0):  # Increase timeout to 5 seconds
@@ -223,11 +259,11 @@ class ZMQ_PublisherManager:
             logger_mp.error(f"Failed to create publisher thread for {host}:{port}: {e}")
             raise
 
-    def _get_publisher_thread(self, port: int, host: str = "0.0.0.0") -> ZMQ_PublisherThread:
+    def _get_publisher_thread(self, port: int, host: str = "0.0.0.0", *, multipart=False) -> ZMQ_PublisherThread:
         key = (host, port)
         with self._lock:
-            if key not in self._publisher_threads:
-                self._publisher_threads[key] = self._create_publisher_thread(port, host)
+            if key not in self._publisher_threads or not self._publisher_threads[key].is_alive():
+                self._publisher_threads[key] = self._create_publisher_thread(port, host, multipart=multipart)
             return self._publisher_threads[key]
 
     def _close_publisher(self, key: Tuple[str, int]) -> None:
@@ -270,7 +306,7 @@ class ZMQ_PublisherManager:
             raise RuntimeError("ZMQPublisherManager is closed")
 
         try:
-            publisher_thread = self._get_publisher_thread(port, host)
+            publisher_thread = self._get_publisher_thread(port, host, multipart=isinstance(data, (list, tuple)))
             publisher_thread.send(data)
         except Exception as e:
             logger_mp.error(f"Unexpected error in publish: {e}")
@@ -287,6 +323,7 @@ class ZMQ_PublisherManager:
                 except Exception as e:
                     logger_mp.error(f"Error stopping publisher at {key[0]}:{key[1]}: {e}")
             self._publisher_threads.clear()
+        self._context.term()
 
 # ========================================================
 # ZMQ subscribe
@@ -451,7 +488,7 @@ class ZMQ_SubscriberThread(threading.Thread):
         self._fps_monitor = SimpleFPSMonitor(window_size=10)
         if self._request_bgr:
             self._bgr_3ring_buffer = TripleRingBuffer()
-            self._bgr_decode_queue = queue.Queue(maxsize=1)
+            self._bgr_decode_queue = LatestQueue()
             self._decoder_thread = threading.Thread(target=self._decoder_loop, daemon=True)
             self._decoder_thread.start()
         else:
@@ -511,15 +548,23 @@ class ZMQ_SubscriberThread(threading.Thread):
     def _decoder_loop(self):
         while self._running:
             try:
-                jpg_bytes = self._bgr_decode_queue.get(timeout=0.1)
-                if jpg_bytes is None:
+                payload = self._bgr_decode_queue.get(timeout=0.1)
+                if payload is None:
+                    self._bgr_3ring_buffer.write(None)
                     continue
-                img_numpy = self._decode_image(jpg_bytes)
-                self._bgr_3ring_buffer.write(img_numpy)
-                self._bgr_decode_queue.task_done()
+                if self._data_format == "rgbd":
+                    decoded = self._decode_rgbd_parts(payload)
+                    if decoded is not None and not self._has_marked_stale:
+                        self._rgbd_3ring_buffer.write(decoded)
+                else:
+                    decoded = self._decode_image(payload)
+                    if not self._has_marked_stale:
+                        self._bgr_3ring_buffer.write((payload, decoded))
             except queue.Empty:
                 continue
-        
+            except (TypeError, ValueError, AttributeError) as exc:
+                logger_mp.warning(f"Invalid frame skipped: {exc}")
+
     def _wait_for_start(self, timeout: float = 1.0) -> bool:
         """Wait until socket context is ready"""
         return self._started.wait(timeout=timeout)
@@ -548,22 +593,30 @@ class ZMQ_SubscriberThread(threading.Thread):
         if not self._request_bgr:
             return TeleImage(fps=current_fps, jpg=jpg_data)
 
-        bgr_data = self._bgr_3ring_buffer.read()
-        return TeleImage(fps=current_fps, jpg=jpg_data, bgr=bgr_data)
+        # Return bytes and pixels belonging to the same completed decode.
+        pair = self._bgr_3ring_buffer.read()
+        if pair is None or self._has_marked_stale:
+            return TeleImage(fps=current_fps, jpg=None, bgr=None)
+        return TeleImage(fps=current_fps, jpg=pair[0], bgr=pair[1])
 
     def stop(self) -> None:
         """Stop the subscriber thread gracefully."""
         self._running = False
-        self.join(timeout=1.0)
+        if self.ident is not None:
+            self.join(timeout=1.0)
         if self.is_alive():
             logger_mp.warning("Subscriber thread did not stop gracefully")
+        if getattr(self, "_decoder_thread", None) is not None:
+            self._decoder_thread.join(timeout=1.0)
 
     def run(self) -> None:
         """Main subscriber loop with socket creation in worker thread."""
         try:
             # Create socket in the worker thread
             self._socket = self._context.socket(zmq.SUB)
-            self._socket.setsockopt(zmq.RCVHWM, 1)  # Only keep latest message
+            if self._data_format != "rgbd":
+                self._socket.setsockopt(zmq.CONFLATE, 1)
+            self._socket.setsockopt(zmq.RCVHWM, 1)
             self._socket.setsockopt(zmq.LINGER, 0)
             self._socket.connect(f"tcp://{self._host}:{self._port}")
             self._socket.setsockopt_string(zmq.SUBSCRIBE, "")
@@ -578,33 +631,26 @@ class ZMQ_SubscriberThread(threading.Thread):
                 events = dict(poller.poll(timeout=100))
                 if self._socket in events:
                     try:
-                        # receive the latest message
+                        # ZMQ_CONFLATE is unsafe for multipart messages. Drain complete
+                        # RGB-D packets, then replace the pending decoder input as a unit.
                         if self._data_format == "rgbd":
-                            parts = self._socket.recv_multipart()
-                            rgbd_data = self._decode_rgbd_parts(parts)
-                            if rgbd_data is None:
-                                continue
-                            self._rgbd_3ring_buffer.write(rgbd_data)
-                            self._last_message_at = time.monotonic()
-                            self._has_marked_stale = False
-                            self._fps_monitor.tick()
-                            continue
-
-                        img_bytes = self._socket.recv()
-                        # write to 3-ring-buffer
-                        self._jpg_3ring_buffer.write(img_bytes)
-                        if self._data_format == "depth_z16":
-                            self._depth_3ring_buffer.write(self._decode_depth(img_bytes))
+                            payload = self._socket.recv_multipart()
+                            while self._running and self._socket.poll(0, zmq.POLLIN):
+                                payload = self._socket.recv_multipart()
+                            if not self._request_bgr:
+                                decoded = self._decode_rgbd_parts(payload)
+                                if decoded is None:
+                                    continue
+                                self._rgbd_3ring_buffer.write(decoded)
+                        else:
+                            payload = self._socket.recv()
+                            self._jpg_3ring_buffer.write(payload)
+                            if self._data_format == "depth_z16":
+                                self._depth_3ring_buffer.write(self._decode_depth(payload))
                         self._last_message_at = time.monotonic()
                         self._has_marked_stale = False
-                        # enqueue for decoding if needed
-                        if self._request_bgr:
-                            try:
-                                if self._bgr_decode_queue.full():
-                                    self._bgr_decode_queue.get_nowait()
-                                self._bgr_decode_queue.put_nowait(img_bytes)
-                            except queue.Full:
-                                pass
+                        if self._request_bgr and self._data_format != "depth_z16":
+                            self._bgr_decode_queue.put_nowait(payload)
                         # update fps
                         self._fps_monitor.tick()
                         
@@ -622,12 +668,7 @@ class ZMQ_SubscriberThread(threading.Thread):
                             if self._data_format == "rgbd":
                                 self._rgbd_3ring_buffer.write(None)
                             if self._request_bgr:
-                                try:
-                                    if self._bgr_decode_queue.full():
-                                        self._bgr_decode_queue.get_nowait()
-                                    self._bgr_decode_queue.put_nowait(None)
-                                except queue.Full:
-                                    pass
+                                self._bgr_decode_queue.put_nowait(None)
                             self._has_marked_stale = True
                         self._fps_monitor.reset()
                         if now - self._last_stale_log_at >= 5.0:
@@ -660,6 +701,7 @@ class ZMQ_SubscriberManager:
     _running = True
 
     def __init__(self):
+        self._subscriber_threads = {}
         self._context = zmq.Context()
 
     def _create_subscriber_thread(
@@ -778,6 +820,7 @@ class ZMQ_SubscriberManager:
                 except Exception as e:
                     logger_mp.error(f"Error stopping subscriber at {key[0]}:{key[1]}: {e}")
             self._subscriber_threads.clear()
+        self._context.term()
 
 # ========================================================
 # ZMQ response
@@ -842,7 +885,7 @@ class ZMQ_Responser:
 # ========================================================
 class ZMQ_Requester:
     """ ZMQ REQ socket to request camera configuration from server. If server is unreachable,
-        try to load from local cam_config_client.yaml or cam_config_server.yaml."""
+        use the endpoint cache or an explicitly configured local YAML file."""
     def __init__(self, host: str, port: int):
         """
         Args:
@@ -859,10 +902,15 @@ class ZMQ_Requester:
         self._poller = zmq.Poller()
         self._poller.register(self._socket, zmq.POLLIN)
 
-        self._current_dir = os.path.dirname(os.path.abspath(__file__))
-        self._package_dir = os.path.abspath(os.path.join(self._current_dir, "../../"))
-        self._config_client_path = os.path.join(self._package_dir, "cam_config_client.yaml")
-        self._config_server_path = os.path.join(self._package_dir, "cam_config_server.yaml")
+        # Keep a per-endpoint cache outside the checkout. Never reuse an H2
+        # config after losing contact with a G1-D server.
+        cache = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
+        key = hashlib.sha256(f"{host}:{port}".encode()).hexdigest()[:20]
+        self._config_client_path = os.path.join(cache, "teleimager", key + ".yaml")
+        self._config_server_path = os.getenv("TELEIMAGER_CONFIG")
+        if not self._config_server_path and os.getenv("TELEIMAGER_PROFILE"):
+            from .configuration import resolve_config
+            self._config_server_path = resolve_config()
     # --------------------------------------------------------
     # public api
     # --------------------------------------------------------
@@ -877,27 +925,30 @@ class ZMQ_Requester:
                 cam_config = self._socket.recv_json()
                 if cam_config is not None:
                     logger_mp.info(f"Received camera config from server {self._host}:{self._port}")
-                    with open(self._config_client_path, "w") as f:
-                        yaml.safe_dump(cam_config, f, sort_keys=False, allow_unicode=True)
-                    logger_mp.info(f"Saved camera config to local {self._config_client_path}")
+                    folder = os.path.dirname(self._config_client_path)
+                    try:
+                        os.makedirs(folder, exist_ok=True)
+                        with tempfile.TemporaryDirectory(dir=folder) as tmp:
+                            pending = os.path.join(tmp, "config.yaml")
+                            with open(pending, "w", encoding="utf-8") as f:
+                                yaml.safe_dump(cam_config, f, sort_keys=False, allow_unicode=True)
+                            os.replace(pending, self._config_client_path)
+                    except OSError as exc:
+                        logger_mp.warning(f"Could not cache camera config: {exc}")
             else:
                 logger_mp.warning(f"Request to {self._host}:{self._port} timed out or no response, using local config.")
-                if os.path.exists(self._config_client_path):
+                for path in (self._config_server_path, self._config_client_path):
+                    if not path or not os.path.isfile(path):
+                        continue
                     try:
-                        with open(self._config_client_path, "r") as f:
-                            cam_config = yaml.safe_load(f)
-                        logger_mp.info(f"Loaded camera config from local {self._config_client_path}")
-                    except Exception as e:
-                        logger_mp.warning(f"Failed to load local cam_config_client.yaml: {e}")
-                elif os.path.exists(self._config_server_path):
-                    try:
-                        with open(self._config_server_path, "r") as f:
-                            cam_config = yaml.safe_load(f)
-                        logger_mp.info(f"Loaded camera config from local {self._config_server_path}")
-                    except Exception as e:
-                        logger_mp.warning(f"Failed to load local cam_config_server.yaml: {e}")
-                else:
-                    logger_mp.error("No camera configuration file found locally.")
+                        with open(path, encoding="utf-8") as f:
+                            cached = yaml.safe_load(f)
+                        if isinstance(cached, dict):
+                            cam_config = {k: v for k, v in cached.items() if k != "webrtc"}
+                            logger_mp.info(f"Loaded camera configuration from {path}")
+                            break
+                    except (OSError, yaml.YAMLError) as exc:
+                        logger_mp.warning(f"Cannot read {path}: {exc}")
             return cam_config
         except Exception as e:
             logger_mp.error(f"Unexpected error in Requester: {e}")
@@ -927,21 +978,23 @@ class ImageClient:
         self._request_port = request_port
         self._request_bgr = request_bgr
 
-        # subscriber and requester setup
-        self._subscriber_manager = ZMQ_SubscriberManager.get_instance()
-        self._requester  = ZMQ_Requester(self._host, self._request_port)
-        self._cam_config = self._requester.request()
+        with contextlib.closing(ZMQ_Requester(self._host, self._request_port)) as requester:
+            self._cam_config = requester.request()
 
         if self._cam_config is None:
             raise RuntimeError("Failed to get camera configuration.")
 
+        # An independent manager lets one client shut down or reconnect without
+        # terminating the streams of other clients in the same process.
+        self._subscriber_manager = ZMQ_SubscriberManager()
         for camera_name, camera_cfg in self._cam_config.items():
             if not isinstance(camera_cfg, dict) or not camera_cfg.get('enable_zmq'):
                 continue
             if camera_cfg.get("data_format", "jpeg") == "jpeg":
                 self._subscriber_manager.subscribe(self._host, camera_cfg['zmq_port'], request_bgr=self._request_bgr)
 
-        if not self._cam_config['head_camera']['enable_zmq'] and not self._cam_config['head_camera']['enable_webrtc']:
+        head = self._cam_config.get("head_camera", {})
+        if not head.get("enable_zmq") and not head.get("enable_webrtc"):
             logger_mp.warning("[Image Client] NOTICE! Head camera is not enabled on both ZMQ and WebRTC.")
 
     # --------------------------------------------------------

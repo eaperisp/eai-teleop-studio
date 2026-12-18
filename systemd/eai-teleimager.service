@@ -1,0 +1,37 @@
+[Unit]
+Description=EAI Teleimager onboard camera server
+After=network.target
+Conflicts=teleimager.service teleimager-camera-capture.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=unitree
+Group=unitree
+SupplementaryGroups=video
+WorkingDirectory=/home/unitree/eai-teleop-studio
+Environment=HOME=/home/unitree
+Environment=PATH=/home/unitree/miniconda3/envs/teleimager/bin:/usr/local/bin:/usr/bin:/bin
+Environment=PYTHONNOUSERSITE=1
+Environment=PYTHONUNBUFFERED=1
+Environment=OPENBLAS_NUM_THREADS=1
+Environment=TELEIMAGER_PROFILE=g1d
+Environment=TELEIMAGER_CONSOLE_PORT=60010
+Environment=TELEIMAGER_SYSTEMD_RESTART=1
+Environment=TELEIMAGER_CONFIG_HOST=127.0.0.1
+Environment=TELEIMAGER_ZMQ_HOST=127.0.0.1
+Environment=TELEIMAGER_RELOAD_UVC=0
+Environment=XR_TELEOP_WEBRTC_SCHEME=https
+Environment=XR_TELEOP_CERT=/home/unitree/.config/eai-teleimager/cert.pem
+Environment=XR_TELEOP_KEY=/home/unitree/.config/eai-teleimager/key.pem
+EnvironmentFile=-/home/unitree/.config/eai-teleimager/server.env
+NoNewPrivileges=true
+ExecStart=/home/unitree/miniconda3/envs/teleimager/bin/python -m teleimager.image_server
+ExecStartPost=/home/unitree/miniconda3/envs/teleimager/bin/python -m teleimager.healthcheck --allow-partial
+TimeoutStartSec=45
+TimeoutStopSec=15
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

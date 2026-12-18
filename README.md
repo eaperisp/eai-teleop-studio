@@ -267,6 +267,10 @@ logs/tasks/h2_switch_flip_api/YYYY-MM-DD/YYYYmmdd_HHMMSS_<task_id>/
 
 ## 相机服务
 
+G1、G1-D 和 H2 的机型选择、机载服务切换、端口与验收步骤见 [Teleimager 多机型部署](docs/teleimager-profiles.md)。下面保留 H2 盒子部署流程。
+
+H2 的相机角色和帧率设置、Revo2 拧开关模式及可选的右侧手车接口见 [H2 盒子功能与配置](docs/h2-box.md)。
+
 相机配置文件：
 
 ```text
@@ -1088,11 +1092,7 @@ PY
 nc -vz <相机服务 IP> 60000
 ```
 
-必要时删除客户端缓存：
-
-```bash
-rm -f /home/robot/eai-teleop-studio/teleop/teleimager/cam_config_client.yaml
-```
+新版客户端按图像服务地址和端口分开缓存配置，默认目录为 `~/.cache/teleimager/`。远端没有开放 60000 时，应显式指定 `TELEIMAGER_CONFIG` 或 `TELEIMAGER_PROFILE`，或按已知端口直接订阅图像。
 
 ### 转换慢或失败
 

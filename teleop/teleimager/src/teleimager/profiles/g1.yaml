@@ -1,0 +1,36 @@
+# Stereo MJPEG. Only enable wrist cameras if present. Shape is [height, width].
+head_camera:
+  type: uvc
+  serial_number: "01.00.00"
+  image_shape: [480, 1280]
+  binocular: true
+  fps: 30
+  enable_zmq: true
+  zmq_port: 55555
+  enable_webrtc: true
+  webrtc_port: 60001
+  webrtc_codec: h264
+
+left_wrist_camera:
+  type: uvc
+  serial_number: "0001"
+  image_shape: [480, 640]
+  binocular: false
+  fps: 30
+  enable_zmq: false
+  zmq_port: 55556
+  enable_webrtc: false
+  webrtc_port: 60002
+  webrtc_codec: h264
+
+right_wrist_camera:
+  type: uvc
+  serial_number: "0002"
+  image_shape: [480, 640]
+  binocular: false
+  fps: 30
+  enable_zmq: false
+  zmq_port: 55557
+  enable_webrtc: false
+  webrtc_port: 60003
+  webrtc_codec: h264

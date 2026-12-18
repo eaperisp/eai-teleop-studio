@@ -165,6 +165,9 @@ class TeleVuer:
         self.left_arm_pose_shared = Array('d', 16, lock=True)
         self.right_arm_pose_shared = Array('d', 16, lock=True)
         self.motion_data_ready_shared = Value('b', False, lock=True)
+        # stamp, raw trigger/pinch, side grip. One controller must never
+        # refresh the other side's last sample.
+        self.grip_samples = {side: Array('d', 3) for side in ('left', 'right')}
         self.motion_data_last_update_shared = Value('d', 0.0, lock=True)
         if self.use_hand_tracking:
             self.left_hand_position_shared = Array('d', 75, lock=True)
@@ -291,6 +294,12 @@ class TeleVuer:
             raise ValueError(f"{field_name} contains non-finite values")
         return vector.tolist()
 
+    def _grip_sample(self, side, state, field):
+        value = state.get(field) if isinstance(state, dict) else None
+        sample = self.grip_samples[side]
+        valid = type(value) in (int, float) and 0 <= value <= 1
+        sample[:] = (time.monotonic(), value, state.get('squeeze') is True) if valid else (0, 0, 0)
+
     def _mark_motion_data_ready(self):
         with self.motion_data_last_update_shared.get_lock():
             self.motion_data_last_update_shared.value = time.monotonic()
@@ -334,6 +343,7 @@ class TeleVuer:
                     pose_shared = getattr(self, f"{prefix}_arm_pose_shared")
                     with pose_shared.get_lock():
                         pose_shared[:] = pose
+                    self._grip_sample(prefix, value.get(f"{prefix}State"), "triggerValue")
                     pose_updated = True
                 except (TypeError, ValueError) as exc:
                     field_errors.append(str(exc))
@@ -474,8 +484,10 @@ class TeleVuer:
             left_valid = extract_hand_poses(left_hand_data, self.left_arm_pose_shared, self.left_hand_position_shared, self.left_hand_orientation_shared)
             right_valid = extract_hand_poses(right_hand_data, self.right_arm_pose_shared, self.right_hand_position_shared, self.right_hand_orientation_shared)
             if left_valid:
+                self._grip_sample("left", left_hand, "pinchValue")
                 extract_hands(left_hand, "left")
             if right_valid:
+                self._grip_sample("right", right_hand, "pinchValue")
                 extract_hands(right_hand, "right")
             if left_valid or right_valid:
                 self._mark_motion_data_ready()

@@ -141,9 +141,12 @@ class TelemetryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             motor = DamiaoMotorDebug(Path(directory) / "motor.json")
             motor._socket = MagicMock()
-            motor._socket.recv.side_effect = [
-                struct.pack(self.t.FRAME, 17, 8, bytes.fromhex("01 00 33 07 11 00 00 00")),
-                struct.pack(self.t.FRAME, 17, 8, bytes.fromhex("11 80 00 80 08 00 19 1a")),
+            motor.telemetry.registers["master_id"] = 17
+            motor._feedback_after_ns = 1
+            timestamp = [(socket.SOL_SOCKET, getattr(socket, "SO_TIMESTAMPNS", 35), struct.pack("@ll", 0, 2))]
+            motor._socket.recvmsg.side_effect = [
+                (struct.pack(self.t.FRAME, 17, 8, bytes.fromhex(payload)), timestamp, 0, None)
+                for payload in ("01 00 33 07 11 00 00 00", "11 80 00 80 08 00 19 1a")
             ]
             self.assertTrue(motor._read_feedback(motor.config))
             self.assertEqual(motor.last_feedback["state_code"], 1)

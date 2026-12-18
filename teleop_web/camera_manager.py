@@ -128,13 +128,24 @@ def roles_from_config(config: dict[str, Any] | None) -> dict[str, dict[str, Any]
         roles[role] = {
             "serial": str(block.get("serial_number") or ""),
             "color_size": size_text([shape[1], shape[0]]),
+            "color_fps": block.get("fps", 30),
+            "depth_fps": rgbd["depth"].get("fps", 30) if depth_shape else 30,
             "fourcc": str(block.get("fourcc") or "YUYV").strip().upper(),
             "zmq": bool(block.get("enable_zmq")),
             "webrtc": bool(block.get("enable_webrtc")),
             "depth": bool(isinstance(rgbd, dict) and rgbd.get("enable_zmq")),
             "depth_size": size_text([depth_shape[1], depth_shape[0]]) if depth_shape else "640x480",
         }
-    return roles
+    # A three-camera H2 may retain a disabled torso placeholder pointing
+    # at the left wrist. Only an active role owns that device in the UI.
+    active_serials = {
+        choice["serial"] for choice in roles.values()
+        if choice["zmq"] or choice["webrtc"] or choice["depth"]
+    }
+    return {
+        role: choice for role, choice in roles.items()
+        if choice["serial"] not in active_serials or choice["zmq"] or choice["webrtc"] or choice["depth"]
+    }
 
 
 def normalize_roles(raw: Any) -> dict[str, dict[str, Any]]:
@@ -156,8 +167,14 @@ def normalize_roles(raw: Any) -> dict[str, dict[str, Any]]:
         if fourcc not in gen.COLOR_FORMATS:
             raise CameraConfigError(f"{ROLE_LABELS[role]} fourcc 只能是 {'/'.join(gen.COLOR_FORMATS)}")
         depth = bool(choice.get("depth"))
+        for key in ("color_fps", "depth_fps"):
+            fps = choice.get(key, 30)
+            if type(fps) is not int or fps < 1:
+                raise CameraConfigError(f"{ROLE_LABELS[role]} {key} 必须是正整数")
         roles[role] = {
             "serial": serial,
+            "color_fps": choice.get("color_fps", 30),
+            "depth_fps": choice.get("depth_fps", 30),
             "color_size": size_text(parse_size_text(choice.get("color_size"), f"{ROLE_LABELS[role]} 彩色分辨率")),
             "fourcc": fourcc,
             "zmq": bool(choice.get("zmq", True)),
@@ -184,8 +201,12 @@ def roles_to_argv(roles: dict[str, dict[str, Any]], *, date: str, online_serials
     for role in ordered:
         choice = roles[role]
         argv += [f"--{role}-serial", choice["serial"], f"--{role}-color-size", choice["color_size"], f"--{role}-fourcc", choice["fourcc"]]
+        if choice["color_fps"] != 30:
+            argv += [f"--{role}-color-fps", str(choice["color_fps"])]
         if choice["depth"]:
             argv += [f"--{role}-depth-size", choice["depth_size"]]
+            if choice["depth_fps"] != 30:
+                argv += [f"--{role}-depth-fps", str(choice["depth_fps"])]
     no_zmq = [role for role in ordered if not roles[role]["zmq"]]
     no_webrtc = [role for role in ordered if not roles[role]["webrtc"]]
     if no_zmq:
@@ -236,6 +257,8 @@ def check_roles(roles: dict[str, dict[str, Any]], cameras: list[dict[str, Any]])
                 errors.append(f"{label}: 深度不支持 {choice['depth_size']}（可选: {', '.join(depth['sizes'])}）")
             if camera.get("usb2"):
                 warnings.append(f"{label}: USB2 上同时开彩色和深度可能带宽不足，深度不会被录制，如不需要建议关闭")
+    if not any(choice["zmq"] or choice["webrtc"] or choice["depth"] for choice in roles.values()):
+        errors.append("至少开启一路 ZMQ、WebRTC 或 RGB-D 输出")
     if not any(choice["zmq"] for choice in roles.values()):
         warnings.append("没有任何相机开启 ZMQ，采集时不会录制任何彩色图像")
     return errors, warnings
