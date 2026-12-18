@@ -7,6 +7,7 @@
   <link rel="stylesheet" href="/styles.css?v=20260903-debug-layout-3">
   <link rel="stylesheet" href="/device.css?v=20260713-device-clean">
   <link rel="stylesheet" href="/motor-telemetry.css">
+  <link rel="stylesheet" href="/camera-manager.css?v=20261019-2">
 </head>
 <body>
   <aside class="sidebar">
@@ -16,6 +17,7 @@
       <div class="nav-group"><span>⌁</span>设备调试</div>
       <button class="nav-item sub" data-view="motorDebug" title="电机调试助手"><span>◉</span>电机调试助手</button>
       <button class="nav-item sub" data-view="handDebug" title="灵巧手调试助手"><span>◇</span>灵巧手调试助手</button>
+      <button class="nav-item sub" data-view="cameraManager" title="相机管理"><span>◎</span>相机管理</button>
       <div class="nav-group"><span>▦</span>数据管理</div>
       <button class="nav-item sub" data-view="tasks" title="数据采集"><span>●</span>数据采集</button>
       <button class="nav-item sub" data-view="dataList" title="数据列表"><span>▤</span>数据列表</button>
@@ -158,6 +160,13 @@
       <div class="page-title">
         <div><h1>灵巧手调试助手</h1><p>连接灵巧手，手动调试关节位置、执行姿态和停止动作</p></div>
       </div>
+      <section class="training-panel" style="margin-bottom:16px;padding:18px 22px">
+        <label class="hand-live-switch"><input id="handTwistModeToggle" type="checkbox" role="switch"><i></i><span>拧开关模式</span></label>
+        <div style="margin-top:12px"><button id="handTwistCalibrate" class="action blue" type="button">位置校准</button><span style="margin-left:12px">重启后手指不动或未到位时使用；请先退出遥操、清空手指周围。</span></div>
+        <p id="handTwistHealth" style="margin:12px 0 0" role="status"></p>
+        <p id="handTwistModeHint" style="margin:12px 0 0;color:var(--muted)"></p>
+        <p style="margin:8px 0 0;color:var(--muted)">左手柄扳机：按住为“拧 (ning)”，松开为“准备拧 (pre ning)”。右侧电机仅响应右手柄。开启后下次进入遥操生效，遥操中不可切换。</p>
+      </section>
       <div class="hand-console-layout">
         <aside class="hand-console-sidebar">
           <section class="training-panel hand-connection-panel">
@@ -241,6 +250,65 @@
           <div class="dialog-actions"><button type="button" class="cancel" data-action="hand-pose-close">取消</button><button class="primary" type="submit">保存姿态</button></div>
         </form>
       </dialog>
+    </section>
+
+    <section id="cameraManagerView" class="view">
+      <div class="page-title">
+        <div><h1>相机管理</h1><p>扫描相机、分配角色并生成 <code id="camConfigPath">teleop/teleimager/cam_config_server.yaml</code>。开启 ZMQ 的彩色流按配置顺序录制为 color_0..N，深度不录制。</p></div>
+        <button id="camScanButton" class="primary" type="button">重新扫描</button>
+      </div>
+      <div id="camBusy" class="cam-banner hidden"></div>
+      <section class="training-panel">
+        <div class="training-panel-head"><div><h2>1. 检测到的相机</h2><p>按 USB 序列号列出；480Mbps 表示 USB2，带宽有限（YUYV 最高 640x480）</p></div></div>
+        <div class="table-card">
+          <table>
+            <thead><tr><th>序列号</th><th>USB</th><th>彩色格式 / 分辨率</th><th>深度 Z16</th><th>节点</th><th>角色</th></tr></thead>
+            <tbody id="camInventory"><tr><td colspan="6" class="cam-muted">扫描中...</td></tr></tbody>
+          </table>
+        </div>
+      </section>
+      <section class="training-panel">
+        <div class="training-panel-head"><div><h2>2. 角色配置</h2><p>端口由生成器固定分配（只读）；只提供该相机节点支持的分辨率</p></div></div>
+        <div id="camRoles" class="cam-roles"></div>
+      </section>
+      <section class="training-panel">
+        <div class="training-panel-head">
+          <div><h2>3. 预览并保存</h2><p>YAML 由 tools/generate_h2_camera_config.py 生成；保存前自动备份到 backups/cam_config/</p></div>
+          <div class="cam-head-actions"><button id="camPreviewButton" class="plain" type="button">生成预览</button><button id="camSaveButton" class="primary" type="button" disabled>备份并保存</button></div>
+        </div>
+        <ul id="camMessages" class="cam-messages"></ul>
+        <div id="camPreviewBody" class="hidden">
+          <div class="cam-record" id="camRecord"></div>
+          <p class="cam-muted">等效命令行：</p>
+          <pre id="camCommand" class="cam-pre"></pre>
+          <p><span id="camChanged" class="cam-tag"></span></p>
+          <div class="cam-yaml-grid">
+            <div><h4>新配置</h4><pre id="camYaml" class="cam-pre"></pre></div>
+            <div><h4>当前文件</h4><pre id="camCurrentYaml" class="cam-pre"></pre></div>
+          </div>
+          <details><summary class="cam-muted">生成器日志</summary><pre id="camLog" class="cam-pre"></pre></details>
+        </div>
+      </section>
+      <section class="training-panel">
+        <div class="training-panel-head">
+          <div><h2>4. 相机服务</h2><p>新配置需要重启 teleimager-camera-capture.service 才会生效；重启会短暂中断所有相机流</p></div>
+          <div class="cam-head-actions"><span id="camService"></span><button id="camStatusButton" class="plain" type="button">刷新状态</button></div>
+        </div>
+        <p id="camSavedHint" class="cam-saved hidden"></p>
+        <div class="cam-restart">
+          <label><input id="camRestartConfirm" type="checkbox"> 我确认现在重启相机服务（当前没有采集任务）</label>
+          <button id="camRestartButton" class="danger" type="button" disabled>重启相机服务</button>
+          <span class="cam-muted">无法自动重启时手动执行：<code id="camManualCommand">sudo systemctl restart teleimager-camera-capture.service</code> <button id="camCopyCommand" class="plain" type="button">复制</button></span>
+        </div>
+        <pre id="camRestartResult" class="cam-pre" style="min-height:0"></pre>
+        <p id="camStatusWarning" class="cam-hint warn"></p>
+        <div class="table-card">
+          <table>
+            <thead><tr><th>相机</th><th>分辨率</th><th>ZMQ / 录制</th><th>WebRTC</th></tr></thead>
+            <tbody id="camStatusRows"><tr><td colspan="4" class="cam-muted">点击“刷新状态”读取图像服务</td></tr></tbody>
+          </table>
+        </div>
+      </section>
     </section>
 
     <section id="tasksView" class="view">
@@ -445,5 +513,6 @@
   <script src="/hand-preview.js?v=20260831-integrated-preview-2" defer></script>
   <script src="/app.js?v=20260903-hand-panel-order" defer></script>
   <script src="/motor-telemetry.js" defer></script>
+  <script src="/camera-manager.js?v=20261019-1" defer></script>
 </body>
 </html>

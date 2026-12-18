@@ -20,6 +20,11 @@ Use --depth none for RGB-only config, list one or more camera roles such as
 --depth head torso, or use --depth all for all four RGB-D streams. Generated
 RGB-D streams are enabled for ZMQ by default.
 
+RGB streams default to fourcc YUYV with ZMQ (recorded) and WebRTC enabled.
+Use --fourcc / --head-fourcc ... to pick MJPG (needed above 640x480 on USB2
+cameras), and --no-zmq ROLE... / --no-webrtc ROLE... to keep a role defined
+but not recorded / not previewed.
+
 The generated config uses stable selectors:
 serial_number + usb_interface + video_index.
 It never relies on /dev/videoX, because those numbers drift after reboot or USB
@@ -288,15 +293,18 @@ def color_config(
     video_index: int,
     image_shape: list[int],
     fps: int,
+    fourcc: str = "YUYV",
+    enable_zmq: bool = True,
+    enable_webrtc: bool = True,
 ) -> dict[str, object]:
     return {
-        "enable_zmq": True,
+        "enable_zmq": enable_zmq,
         "zmq_port": zmq_port,
-        "enable_webrtc": True,
+        "enable_webrtc": enable_webrtc,
         "webrtc_port": webrtc_port,
         "webrtc_codec": "h264",
         "type": "opencv",
-        "fourcc": "YUYV",
+        "fourcc": fourcc,
         "direct_video_id": True,
         "usb_interface": usb_interface,
         "video_index": video_index,
@@ -386,7 +394,7 @@ def print_node_list(nodes: list[VideoNode]) -> None:
             print(f"  sizes(all): {' | '.join(sizes)}")
 
 
-def parse_args() -> argparse.Namespace:
+def make_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--list", action="store_true", help="Print detected video nodes and exit.")
     parser.add_argument("-o", "--output", type=Path, help="Write generated YAML to this path. Defaults to stdout.")
@@ -419,6 +427,27 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--torso-depth-size", type=parse_size, help="Override depth size for torso_rgbd_camera.depth.")
     parser.add_argument("--left-depth-size", type=parse_size, help="Override depth size for left_wrist_rgbd_camera.depth.")
     parser.add_argument("--right-depth-size", type=parse_size, help="Override depth size for right_wrist_rgbd_camera.depth.")
+    parser.add_argument("--fourcc", choices=COLOR_FORMATS, default="YUYV", help="RGB fourcc. Default: YUYV.")
+    parser.add_argument("--head-fourcc", choices=COLOR_FORMATS, help="Override RGB fourcc for head_camera.")
+    parser.add_argument("--torso-fourcc", choices=COLOR_FORMATS, help="Override RGB fourcc for torso_camera.")
+    parser.add_argument("--left-fourcc", choices=COLOR_FORMATS, help="Override RGB fourcc for left_wrist_camera.")
+    parser.add_argument("--right-fourcc", choices=COLOR_FORMATS, help="Override RGB fourcc for right_wrist_camera.")
+    parser.add_argument(
+        "--no-zmq",
+        nargs="+",
+        choices=("head", "torso", "left", "right"),
+        default=[],
+        metavar="ROLE",
+        help="RGB roles to generate with enable_zmq: false (not recorded).",
+    )
+    parser.add_argument(
+        "--no-webrtc",
+        nargs="+",
+        choices=("head", "torso", "left", "right"),
+        default=[],
+        metavar="ROLE",
+        help="RGB roles to generate with enable_webrtc: false (no browser/XR preview).",
+    )
     parser.add_argument("--color-fps", type=int, default=30)
     parser.add_argument("--depth-fps", type=int, default=30)
 
@@ -437,7 +466,11 @@ def parse_args() -> argparse.Namespace:
             "Multiple roles are supported, for example: --depth head torso. Default: head."
         ),
     )
-    return parser.parse_args()
+    return parser
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    return make_parser().parse_args(argv)
 
 
 def required_serials(args: argparse.Namespace) -> dict[str, str | None]:
@@ -462,6 +495,14 @@ def selected_camera_names(value: str | list[str] | tuple[str, ...]) -> tuple[str
         "right": "right_wrist_camera",
     }
     return tuple(camera_name for camera_name in CAMERA_ORDER if camera_name in {role_names[role] for role in values})
+
+
+ROLE_ALIASES = {
+    "head": "head_camera",
+    "torso": "torso_camera",
+    "left": "left_wrist_camera",
+    "right": "right_wrist_camera",
+}
 
 
 def selected_depth_roles(value: str | list[str] | tuple[str, ...]) -> set[str]:
@@ -509,9 +550,18 @@ def build_config(args: argparse.Namespace, nodes: list[VideoNode]) -> list[tuple
         "left_wrist_camera": getattr(args, "left_depth_size", None),
         "right_wrist_camera": getattr(args, "right_depth_size", None),
     }
+    fourcc_overrides = {
+        "head_camera": getattr(args, "head_fourcc", None),
+        "torso_camera": getattr(args, "torso_fourcc", None),
+        "left_wrist_camera": getattr(args, "left_fourcc", None),
+        "right_wrist_camera": getattr(args, "right_fourcc", None),
+    }
+    no_zmq = {ROLE_ALIASES[role] for role in getattr(args, "no_zmq", None) or ()}
+    no_webrtc = {ROLE_ALIASES[role] for role in getattr(args, "no_webrtc", None) or ()}
     for camera_name in camera_names:
         serial = serials[camera_name] or "UNKNOWN"
         color_size = color_size_overrides[camera_name] or args.color_size
+        fourcc = fourcc_overrides[camera_name] or getattr(args, "fourcc", None) or "YUYV"
         color_node = pick_node(
             nodes,
             serial,
@@ -534,10 +584,10 @@ def build_config(args: argparse.Namespace, nodes: list[VideoNode]) -> list[tuple
                 f"formats={','.join(color_node.formats) or '-'}",
                 file=sys.stderr,
             )
-            if not node_supports_size(color_node, color_size, COLOR_FORMATS):
+            if not node_supports_size(color_node, color_size, (fourcc,)):
                 print(
                     f"[warn] {camera_name}: selected node does not advertise {color_size[0]}x{color_size[1]} "
-                    "for YUYV/MJPG; check v4l2-ctl before starting service.",
+                    f"for {fourcc}; check v4l2-ctl before starting service.",
                     file=sys.stderr,
                 )
 
@@ -553,6 +603,9 @@ def build_config(args: argparse.Namespace, nodes: list[VideoNode]) -> list[tuple
                     video_index=video_index,
                     image_shape=size_to_shape(color_size),
                     fps=args.color_fps,
+                    fourcc=fourcc,
+                    enable_zmq=camera_name not in no_zmq,
+                    enable_webrtc=camera_name not in no_webrtc,
                 ),
             )
         )

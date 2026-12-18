@@ -79,6 +79,39 @@ class MotorTelemetry:
         self.connected = False
 
     def _run(self, can_socket, stop):
+        # Reconnect only the telemetry socket; never issue enable/motion frames.
+        while not stop.is_set():
+            self._run_connected(can_socket, stop)
+            if stop.wait(0.5):
+                return
+            while not stop.is_set():
+                candidate = None
+                try:
+                    candidate = socket.socket(socket.PF_CAN, socket.SOCK_RAW, socket.CAN_RAW)
+                    candidate.settimeout(0.02)
+                    candidate.bind((self.config["can_device"],))
+                    if stop.is_set():
+                        candidate.close()
+                        return
+                    can_socket = candidate
+                    self._socket = candidate
+                    self.connected = True
+                    with self._lock:
+                        self.registers = {}
+                        self._pending = {}
+                        self._previous = None
+                        self._last_received = None
+                        self._angle_valid = False
+                        self._segment += 1
+                    break
+                except OSError as exc:
+                    if candidate is not None:
+                        candidate.close()
+                    self.error = str(exc)
+                    if stop.wait(0.5):
+                        return
+
+    def _run_connected(self, can_socket, stop):
         next_poll = 0.0
         try:
             while not stop.is_set():

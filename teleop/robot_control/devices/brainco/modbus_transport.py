@@ -36,10 +36,12 @@ class BraincoModbusTransport:
         port: str | None = None,
         slave_id: int = 127,
         side: str = "right",
+        strict_port: bool = False,
     ) -> None:
         self.port = _normalize_port(port) or None
         self.slave_id = max(1, min(247, int(slave_id)))
         self.side = validate_side(side)
+        self.strict_port = bool(strict_port)
         self._lock = threading.RLock()
         self._library: Any = None
         self._open_modbus: Any = None
@@ -51,6 +53,10 @@ class BraincoModbusTransport:
         self._positions = [0.0] * HAND_DOF
         self._targets = [0.0] * HAND_DOF
         self._command_active = False
+        self._motor_states = []
+        self._motor_speeds = []
+        self._motor_currents = []
+        self._last_state_at: float | None = None
         self._load_sdk()
 
     @property
@@ -73,6 +79,10 @@ class BraincoModbusTransport:
             candidates = ([self.port] if self.port else []) + [
                 candidate for candidate in available if candidate != self.port
             ]
+            if self.strict_port:
+                if not self.port:
+                    raise RuntimeError("独立串口模式必须指定端口")
+                candidates = [self.port]
             if not candidates:
                 raise RuntimeError("未发现可用串口，请连接设备或手动填写端口")
 
@@ -87,6 +97,7 @@ class BraincoModbusTransport:
                     self._client = client
                     self.port = candidate
                     self._positions = positions
+                    self._last_state_at = time.time()
                     self._targets = positions[:]
                     self._command_active = False
                     self._device_info = {
@@ -124,17 +135,31 @@ class BraincoModbusTransport:
             if side != self.side:
                 raise RuntimeError(f"当前直连设备配置为 {self.side} 手")
             duration = max(50, min(5000, int(duration_ms)))
+            try:
+                self._read_positions()
+            except Exception as exc:
+                self._communication_failed(f"下发前读取状态失败: {exc}")
+                raise RuntimeError(self._error) from exc
             if all(abs(target - current) <= 0.0005 for target, current in zip(positions, self._positions)):
                 self._targets = self._positions[:]
                 self._command_active = False
                 return positions[:]
             raw = [round(value * 1000) for value in positions]
-            _invoke(
-                self._client.set_finger_positions_and_durations,
-                self.slave_id,
-                raw,
-                [duration] * HAND_DOF,
-            )
+            try:
+                result = _invoke(
+                    self._client.set_finger_positions_and_durations,
+                    self.slave_id,
+                    raw,
+                    [duration] * HAND_DOF,
+                )
+                if result is False:
+                    raise RuntimeError("SDK 拒绝写入姿态")
+                # SDK 2.0.3 can log a failed write without raising. Verify the
+                # link before reporting success; never replay a motion command.
+                self._read_positions()
+            except Exception as exc:
+                self._communication_failed(f"姿态下发未确认: {exc}")
+                raise RuntimeError(self._error) from exc
             self._targets = positions[:]
             self._command_active = True
             return positions[:]
@@ -143,8 +168,7 @@ class BraincoModbusTransport:
         with self._lock:
             if self._connected:
                 try:
-                    raw = _invoke(self._client.get_motor_status, self.slave_id)
-                    self._positions = self._raw_positions(raw)
+                    self._read_positions()
                     if self._command_active and all(
                         abs(target - current) <= 0.002
                         for target, current in zip(self._targets, self._positions)
@@ -152,7 +176,7 @@ class BraincoModbusTransport:
                         self._command_active = False
                     self._error = ""
                 except Exception as exc:
-                    self._error = f"读取状态失败: {exc}"
+                    self._communication_failed(f"读取状态失败: {exc}")
             return {
                 "ok": True,
                 "connected": self._connected,
@@ -164,8 +188,11 @@ class BraincoModbusTransport:
                         "online": self._connected and not self._error,
                         "positions": self._positions[:],
                         "targets": self._targets[:],
+                        "motor_states": self._motor_states[:],
+                        "motor_speeds": self._motor_speeds[:],
+                        "motor_currents": self._motor_currents[:],
                         "command_active": self._command_active,
-                        "last_state_at": time.time() if self._connected else None,
+                        "last_state_at": self._last_state_at,
                     }
                 },
                 "port": self.port,
@@ -176,17 +203,42 @@ class BraincoModbusTransport:
                 "error": self._error,
             }
 
+    def calibrate(self) -> dict[str, Any]:
+        with self._lock:
+            self._require_connected()
+            _invoke(self._client.calibrate_position, self.slave_id)
+            # Firmware passes through an intermediate idle phase before finalizing.
+            time.sleep(5.0)
+            stable = 0
+            previous = None
+            deadline = time.monotonic() + 10.0
+            while time.monotonic() < deadline:
+                self._read_positions()
+                idle = not any(abs(v) > 2 for v in self._motor_speeds)
+                stable = stable + 1 if idle and previous is not None and all(abs(a-b) <= .002 for a,b in zip(previous,self._positions)) else 0
+                if any('stall' in value.lower() for value in self._motor_states):
+                    raise RuntimeError('校准过程中电机堵转，请检查手指周围是否有障碍')
+                if stable >= 3:
+                    self._targets = self._positions[:]
+                    self._command_active = False
+                    return {'ok': True, 'positions': self._positions[:], 'message': '位置校准完成；进入遥操时仍会检查预设到位'}
+                previous = self._positions[:]
+                time.sleep(.2)
+            raise RuntimeError('位置校准等待稳定反馈超时，请检查机械手')
+
     def stop(self) -> dict[str, Any]:
         with self._lock:
             self._require_connected()
             if not self._command_active:
                 return {"ok": True, "message": "当前没有执行中的运动"}
-            _invoke(self._client.set_finger_speeds, self.slave_id, [0] * HAND_DOF)
             try:
-                raw = _invoke(self._client.get_motor_status, self.slave_id)
-                self._positions = self._raw_positions(raw)
-            except Exception:
-                pass
+                result = _invoke(self._client.set_finger_speeds, self.slave_id, [0] * HAND_DOF)
+                if result is False:
+                    raise RuntimeError("SDK 拒绝写入停止指令")
+                self._read_positions()
+            except Exception as exc:
+                self._communication_failed(f"停止指令未确认: {exc}")
+                raise RuntimeError(self._error) from exc
             self._targets = self._positions[:]
             self._command_active = False
         return {"ok": True, "message": "已发送停止指令"}
@@ -284,6 +336,22 @@ class BraincoModbusTransport:
         if len(raw) != HAND_DOF:
             raise RuntimeError("设备未返回完整的 6 路关节状态")
         return [max(0.0, min(1.0, value / 1000.0)) for value in raw]
+
+    def _read_positions(self) -> None:
+        raw = _invoke(self._client.get_motor_status, self.slave_id)
+        self._positions = self._raw_positions(raw)
+        self._motor_states = [str(value) for value in getattr(raw, 'states', [])]
+        self._motor_speeds = list(getattr(raw, 'speeds', []))
+        self._motor_currents = list(getattr(raw, 'currents', []))
+        self._last_state_at = time.time()
+        self._error = ""
+
+    def _communication_failed(self, message: str) -> None:
+        self._error = f"{message}；通信已断开，请检查串口占用后重新连接"
+        self._connected = False
+        self._command_active = False
+        self._close_client(self._client)
+        self._client = None
 
     def _close_client(self, client: Any) -> None:
         if client is None:

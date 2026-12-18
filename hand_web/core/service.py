@@ -296,6 +296,21 @@ class HandControlService:
                     self._last_continuous_log_at = now
             return result
 
+    def calibrate(self) -> dict[str, Any]:
+        with self._lock:
+            if self._control_owner is not None:
+                raise RuntimeError('请先退出遥操或其他手部控制，再校准位置')
+            if self._adapter is None or self._device_id != 'brainco_revo2' or self._transport != 'modbus':
+                raise ValidationError('请先连接直连 Revo2')
+            self._control_owner = 'calibration'
+            try:
+                self._log('info', 'hand position calibration requested')
+                result = self._adapter.calibrate()
+                self._log('info', 'hand position calibration completed', result=result)
+                return result
+            finally:
+                self._control_owner = None
+
     def stop(self, source: str = "manual") -> dict[str, Any]:
         with self._lock:
             if self._control_owner not in (None, source):

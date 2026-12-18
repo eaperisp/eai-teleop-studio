@@ -124,6 +124,12 @@ class BraincoHandSDK:
     def connect(self) -> dict[str, Any]:
         return self._transport.connect()
 
+    def calibrate(self) -> dict[str, Any]:
+        operation = getattr(self._transport, 'calibrate', None)
+        if operation is None:
+            raise RuntimeError('位置校准仅支持直连 Revo2')
+        return operation()
+
     def disconnect(self) -> dict[str, Any]:
         return self._transport.disconnect()
 

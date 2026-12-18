@@ -27,6 +27,8 @@ import threading
 import time
 import traceback
 import uuid
+import urllib.request
+import urllib.error
 from collections import deque
 from datetime import datetime
 from http import HTTPStatus
@@ -44,7 +46,9 @@ from teleop.robot_control.end_effectors import (
 from teleop.utils.daily_file_logger import DailyFileLogger
 from teleop_web.training_prep import TrainingPrepError, TrainingPrepManager, training_data_root
 from teleop_web.motor_telemetry import MotorTelemetry
+from teleop_web import camera_manager
 from hand_web.core.models import ValidationError as HandValidationError
+from hand_web.core.twist_control import resolve_poses
 from hand_web.core.pose_store import PoseStore
 from hand_web.core.service import HandControlService
 
@@ -69,6 +73,8 @@ HAND_MODEL_ROOTS = {
 ENTRYPOINT = PROJECT_ROOT / "teleop" / "teleop_hand_and_arm.py"
 CONVERT_ENTRYPOINT = PROJECT_ROOT / "tools" / "convert_h2_to_lerobot.py"
 PACKAGE_ENTRYPOINT = PROJECT_ROOT / "tools" / "package_lerobot_dataset.py"
+CAM_CONFIG_SERVER_FILE = PROJECT_ROOT / camera_manager.CONFIG_RELATIVE
+CAM_CONFIG_BACKUP_DIR = PROJECT_ROOT / "backups" / "cam_config"
 
 
 def default_project_path(env_name: str, *parts: str) -> Path:
@@ -360,6 +366,7 @@ DEFAULT_DEVICE = {
     "ik_replay_live_url": DEFAULT_IK_REPLAY_LIVE_URL,
     "ik_replay_live_fps": 10,
     "motor_button_control": False,
+    "twist_switch_mode": False,
 }
 
 
@@ -480,6 +487,10 @@ def validate_device(raw: Any) -> dict[str, Any]:
     device["init_arm_pose_duration"] = init_pose_duration
     device["headless"] = bool(device.get("headless", False))
     device["motion"] = bool(device.get("motion", False))
+    device["twist_switch_mode"] = bool(device.get("twist_switch_mode", False))
+    if device["twist_switch_mode"]:
+        if device["input_mode"] != "controller" or device["left_ee"] not in ("none", "rubber") or device["right_ee"] not in PASSIVE_END_EFFECTORS:
+            raise ValidationError("拧开关模式需要 PICO 手柄输入；左侧选择无/橡胶手，Revo2 由机械手平台控制；右侧可选无/橡胶手/电机")
     has_motor_end_effector = device_uses_motor(device)
     device["motor_button_control"] = bool(device.get("motor_button_control", False) or has_motor_end_effector)
     if has_motor_end_effector and device["input_mode"] != "controller":
@@ -617,6 +628,8 @@ def build_command(device: dict[str, Any], task: dict[str, str], dataset_root: Pa
     has_motor_end_effector = device_uses_motor(device)
     if device.get("motor_button_control") or has_motor_end_effector:
         command.append("--motor-button-control")
+    if device.get("twist_switch_mode"):
+        command.append("--twist-switch-mode")
     if device.get("ik_replay_live_enable") and device.get("ik_replay_live_url"):
         command.append("--ik-replay-live-enable")
         command.append(f"--ik-replay-live-url={device['ik_replay_live_url']}")
@@ -1371,6 +1384,9 @@ class DamiaoMotorDebug:
             try:
                 can_socket = socket.socket(socket.PF_CAN, socket.SOCK_RAW, socket.CAN_RAW)
                 can_socket.settimeout(0.01)
+                # Kernel receive timestamps distinguish queued old frames from
+                # replies received after the current request (Linux/64-bit).
+                can_socket.setsockopt(socket.SOL_SOCKET, getattr(socket, "SO_TIMESTAMPNS", 35), 1)
                 can_socket.setsockopt(
                     getattr(socket, "SOL_CAN_RAW", 101),
                     getattr(socket, "CAN_RAW_RECV_OWN_MSGS", 4),
@@ -1378,6 +1394,8 @@ class DamiaoMotorDebug:
                 )
                 can_socket.bind((parsed["can_device"],))
             except OSError as exc:
+                if "can_socket" in locals():
+                    can_socket.close()
                 raise ValidationError(f"CAN 设备连接失败：{exc}") from exc
             self._socket = can_socket
             self.channel = parsed["can_device"]
@@ -1406,6 +1424,9 @@ class DamiaoMotorDebug:
             self._set_config(parsed)
             if self._socket is None or self.channel != parsed["can_device"] or not self.connected:
                 self.connect(parsed)
+            elif not self.telemetry.connected:
+                # Only restarts read-only telemetry; never enables the motor.
+                self.telemetry.start(parsed)
             if action_name in {"left", "right"}:
                 self._start_motion(action_name, parsed)
                 return self.state()
@@ -1735,6 +1756,7 @@ class DamiaoMotorDebug:
         data = payload[:8].ljust(8, b"\x00")
         frame = struct.pack(self.CAN_FRAME_FORMAT, can_id, min(len(payload), 8), data)
         try:
+            self._feedback_after_ns = time.time_ns()
             self._socket.send(frame)
         except OSError as exc:
             self.connected = False
@@ -1756,13 +1778,30 @@ class DamiaoMotorDebug:
         if self._socket is None:
             return False
         expected_motor_id = int(config["can_id"]) & 0x0F
-        for _ in range(8):
+        # This deployed motor's observed feedback arbitration ID is 0x000.
+        # Prefer the device-read master ID when available. Do not confuse the
+        # motor command arbitration ID (0x001) with its feedback master ID.
+        expected_master_id = int(self.telemetry.registers.get("master_id", config.get("master_id", 0)))
+        deadline = time.monotonic() + 0.25
+        after_ns = getattr(self, "_feedback_after_ns", time.time_ns())
+        while time.monotonic() < deadline:
             try:
-                raw = self._socket.recv(self.CAN_FRAME_SIZE)
+                raw, ancillary, flags, _ = self._socket.recvmsg(self.CAN_FRAME_SIZE, socket.CMSG_SPACE(16))
             except TimeoutError:
-                return False
+                continue
             except OSError:
+                self.connected = False
                 return False
+            if flags & (socket.MSG_DONTROUTE | socket.MSG_TRUNC | socket.MSG_CTRUNC):
+                continue
+            received_ns = None
+            for level, kind, value in ancillary:
+                if level == socket.SOL_SOCKET and kind == getattr(socket, "SO_TIMESTAMPNS", 35) and len(value) >= 16:
+                    seconds, nanoseconds = struct.unpack("@ll", value[:16])
+                    received_ns = seconds * 1_000_000_000 + nanoseconds
+            # Missing timestamps must not silently admit stale feedback.
+            if received_ns is None or received_ns < after_ns:
+                continue
             if len(raw) < self.CAN_FRAME_SIZE:
                 continue
             can_id, dlc, data = struct.unpack(self.CAN_FRAME_FORMAT, raw[: self.CAN_FRAME_SIZE])
@@ -1770,10 +1809,12 @@ class DamiaoMotorDebug:
             received_at = time.strftime("%Y-%m-%dT%H:%M:%S%z")
             if can_id > 0x7FF or can_id == 0x7FF:
                 continue
+            if can_id != expected_master_id:
+                continue
             if (len(payload) >= 4 and (payload[0] | payload[1] << 8) == int(config["can_id"])
                     and payload[2] in (0x33, 0x55)):
                 continue
-            if dlc < 8 or (payload[0] & 0x0F) != expected_motor_id:
+            if dlc != 8 or (payload[0] & 0x0F) != expected_motor_id or (payload[0] >> 4) not in (0, 1, 8, 9, 10, 11, 12, 13, 14):
                 self.last_rejected_feedback = {
                     "can_id": f"0x{can_id:X}",
                     "dlc": dlc,
@@ -1842,12 +1883,22 @@ class HandDebugService:
         self.service = HandControlService(config_file, logger=logger)
         self.poses = PoseStore(config_file.with_name("poses.json"), logger=logger)
         self.updated_at = ""
+        self._twist_health = {}
+        self._twist_health_at = 0.0
 
     def state(self) -> dict[str, Any]:
+        if time.monotonic() - self._twist_health_at > 1.0:
+            self._twist_health_at = time.monotonic()
+            try:
+                with urllib.request.urlopen('http://127.0.0.1:18089/api/twist/status', timeout=.2) as response:
+                    self._twist_health = json.load(response)
+            except Exception:
+                self._twist_health = {'error': '机械手平台暂不可达，请检查 18089 服务'}
         devices = self.service.devices()
         status = self.service.status()
         return {
             "devices": devices.get("devices", []),
+            "twist": self._twist_health,
             "default_device": devices.get("default_device"),
             "defaults": devices.get("defaults", {}),
             "status": status,
@@ -1951,6 +2002,8 @@ class TeleopManager:
         self._camera_cache: dict[str, Any] | None = None
         self._camera_cache_key: tuple[str, str] | None = None
         self._camera_cache_at = 0.0
+        self._camera_config_lock = threading.Lock()
+        self._camera_service_restarting = False
         self._episode_progress_cache: dict[str, tuple[float, dict[str, Any]]] = {}
         self._dataset_shape_cache: dict[str, tuple[float, tuple[int, int] | None]] = {}
         self.logger.write(
@@ -4077,13 +4130,66 @@ class TeleopManager:
             exit_code=exit_code,
         )
 
+    def set_twist_mode(self, payload):
+        if type(payload.get("enabled")) is not bool:
+            raise ValidationError("enabled 必须为布尔值")
+        with self._lock:
+            if self.process is not None and self.process.poll() is None:
+                raise ValidationError("请先退出遥操，再切换拧开关模式")
+            store = self._load_store()
+            record = store.get("device")
+            if not record:
+                raise ValidationError("请先保存设备配置")
+            raw = dict(record["config"], twist_switch_mode=payload["enabled"])
+            record["config"] = validate_device(raw)
+            if payload["enabled"]:
+                resolve_poses(self.hand_debug.poses)
+            self._save_store(store)
+            return self.state()
+
+    def calibrate_twist_hand(self, payload):
+        with self._lock:
+            if self.process is not None and self.process.poll() is None:
+                raise ValidationError('请先退出遥操，再校准手指位置')
+            if payload.get('confirm_clear') is not True:
+                raise ValidationError('请确认手指周围已清空')
+            if self.hand_debug.service.status().get('connected'):
+                raise ValidationError('请先断开本页手动调试连接，再通过机械手平台校准')
+            request = urllib.request.Request('http://127.0.0.1:18089/api/twist/calibrate',
+                data=json.dumps({'confirm_clear':True}).encode(), headers={'Content-Type':'application/json'})
+            try:
+                with urllib.request.urlopen(request, timeout=25) as response:
+                    result = json.load(response)
+            except urllib.error.HTTPError as exc:
+                try: message = json.load(exc).get('error', str(exc))
+                except Exception: message = str(exc)
+                raise ValidationError(message) from exc
+            self.hand_debug._twist_health_at = 0
+            return result
+
+    def _check_twist_ready(self):
+        if self.hand_debug.service.status().get("connected"):
+            raise ValidationError("请先断开本页手动调试连接，拧开关模式通过 18089 机械手平台控制")
+        resolve_poses(self.hand_debug.poses)
+        try:
+            with urllib.request.urlopen("http://127.0.0.1:18089/api/twist/status", timeout=2) as response:
+                status = json.load(response)
+            if not status.get("ok") or status.get("active"):
+                raise ValueError("机械手平台已有拧开关会话")
+        except Exception as exc:
+            raise ValidationError(f"拧开关模式未就绪：{exc}") from exc
+
     def save_device(self, raw: Any) -> dict[str, Any]:
         if not isinstance(raw, dict):
             raise ValidationError("设备信息格式不正确")
         name = _nonempty_string(raw.get("name"), "设备名称", 64)
-        device = validate_device(raw)
         with self._lock:
             store = self._load_store()
+            raw = dict(raw)
+            raw.setdefault("twist_switch_mode", ((store.get("device") or {}).get("config") or {}).get("twist_switch_mode", False))
+            device = validate_device(raw)
+            if self.process is not None and self.process.poll() is None and device["twist_switch_mode"] != ((store.get("device") or {}).get("config") or {}).get("twist_switch_mode", False):
+                raise ValidationError("请先退出遥操，再切换拧开关模式")
             existing = store.get("device") or {}
             current_data_dir = str(((existing.get("config") or {}).get("data_dir")) or self.data_dir)
             if Path(device["data_dir"]).expanduser() != Path(current_data_dir).expanduser():
@@ -5065,6 +5171,8 @@ class TeleopManager:
         with self._lock:
             if self.process is not None and self.process.poll() is None:
                 raise ValidationError("已有遥操任务正在运行，请先安全停止")
+            if self._camera_service_restarting:
+                raise ValidationError("相机服务正在重启，请稍后再开始任务")
             store = self._load_store()
             try:
                 numeric_id = int(task_id)
@@ -5083,6 +5191,8 @@ class TeleopManager:
                 "instruction": record.get("instruction") or record["description"],
                 "description": record["description"],
             }
+            if device.get("twist_switch_mode"):
+                self._check_twist_ready()
             self._prepare_motor_for_teleop(device, task)
             if self.ipc is not None:
                 self.ipc.close()
@@ -5317,6 +5427,126 @@ class TeleopManager:
         self._camera_cache_key = cache_key
         self._camera_cache_at = now
         return result
+
+    def _camera_config_busy_reason(self) -> str | None:
+        if self.process is not None and self.process.poll() is None:
+            return "遥操/采集任务正在运行，请先结束任务再修改相机配置或重启相机服务"
+        try:
+            result = subprocess.run(["pgrep", "-f", "teleop_hand_and_arm.py"], capture_output=True, text=True, timeout=3)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        pids = result.stdout.split()
+        if pids:
+            return f"检测到遥操进程 teleop_hand_and_arm.py 正在运行 (PID {', '.join(pids)})，请先结束"
+        return None
+
+    def _current_camera_config(self) -> tuple[str, dict[str, Any] | None]:
+        try:
+            text = CAM_CONFIG_SERVER_FILE.read_text(encoding="utf-8")
+        except OSError:
+            return "", None
+        try:
+            import yaml
+
+            parsed = yaml.safe_load(text)
+        except Exception:
+            parsed = None
+        return text, parsed if isinstance(parsed, dict) else None
+
+    def camera_scan(self) -> dict[str, Any]:
+        from tools.generate_h2_camera_config import discover_video_nodes
+
+        cameras = camera_manager.summarize_cameras(discover_video_nodes())
+        current_text, current = self._current_camera_config()
+        roles = camera_manager.roles_from_config(current)
+        online = {camera["serial"] for camera in cameras}
+        for choice in roles.values():
+            serial = choice["serial"]
+            if serial and serial != "UNKNOWN" and serial not in online:
+                online.add(serial)
+                cameras.append({"serial": serial, "name": "", "usb_speed": None, "usb2": False, "online": False, "nodes": [], "color": None, "depth": None})
+        return {
+            "cameras": cameras,
+            "roles": roles,
+            "role_order": list(camera_manager.ROLES),
+            "role_labels": camera_manager.ROLE_LABELS,
+            "ports": {role: camera_manager.ports_for_role(role) for role in camera_manager.ROLES},
+            "config_path": camera_manager.CONFIG_RELATIVE,
+            "current_yaml": current_text,
+            "busy": self._camera_config_busy_reason(),
+            "service": camera_manager.service_state(),
+            "restart_command": f"sudo systemctl restart {camera_manager.SERVICE_NAME}",
+        }
+
+    def _generate_camera_config(self, raw: Any) -> dict[str, Any]:
+        from tools.generate_h2_camera_config import discover_video_nodes
+
+        if not isinstance(raw, dict):
+            raise ValidationError("请求格式不正确")
+        result = camera_manager.generate(raw.get("roles"), discover_video_nodes(), date=datetime.now().date().isoformat())
+        current_text, _ = self._current_camera_config()
+        result["current_yaml"] = current_text
+        result["changed"] = current_text != result["yaml"]
+        result["busy"] = self._camera_config_busy_reason()
+        return result
+
+    def camera_config_preview(self, raw: Any) -> dict[str, Any]:
+        return self._generate_camera_config(raw)
+
+    def camera_config_save(self, raw: Any) -> dict[str, Any]:
+        with self._camera_config_lock:
+            busy = self._camera_config_busy_reason()
+            if busy:
+                raise ValidationError(busy)
+            result = self._generate_camera_config(raw)
+            if result["errors"]:
+                raise ValidationError("配置有错误，无法保存: " + "；".join(result["errors"]))
+            if raw.get("yaml") != result["yaml"]:
+                raise ValidationError("相机状态或选项已变化，请重新预览后再保存")
+            backup = camera_manager.backup_and_write(CAM_CONFIG_SERVER_FILE, CAM_CONFIG_BACKUP_DIR, result["yaml"])
+            self.logger.write(
+                "info",
+                "camera config saved",
+                config=str(CAM_CONFIG_SERVER_FILE),
+                backup=str(backup) if backup else None,
+                command=result["command"],
+            )
+            return {
+                "success": True,
+                "config_path": camera_manager.CONFIG_RELATIVE,
+                "backup": (str(backup.relative_to(PROJECT_ROOT)) if backup.is_relative_to(PROJECT_ROOT) else str(backup)) if backup else None,
+                "command": result["command"],
+                "restart_command": f"sudo systemctl restart {camera_manager.SERVICE_NAME}",
+            }
+
+    def camera_service_restart(self, raw: Any) -> dict[str, Any]:
+        if not isinstance(raw, dict) or raw.get("confirm") is not True:
+            raise ValidationError("重启相机服务需要明确确认")
+        with self._camera_config_lock:
+            with self._lock:
+                busy = self._camera_config_busy_reason()
+                if busy:
+                    raise ValidationError(busy)
+                self._camera_service_restarting = True
+            try:
+                self.logger.write("warning", "camera service restart requested", service=camera_manager.SERVICE_NAME)
+                result = camera_manager.restart_service()
+            finally:
+                self._camera_service_restarting = False
+                self._camera_cache = None
+                self._camera_cache_at = 0.0
+            self.logger.write("info", "camera service restart finished", success=result["success"], steps=result["steps"])
+            result["service"] = camera_manager.service_state()
+            return result
+
+    def camera_status(self) -> dict[str, Any]:
+        self._camera_cache = None
+        self._camera_cache_at = 0.0
+        return {
+            "service": camera_manager.service_state(),
+            "preview": self.camera_preview(),
+            "busy": self._camera_config_busy_reason(),
+        }
 
     def state(self) -> dict[str, Any]:
         with self._lock:
@@ -5875,6 +6105,12 @@ class AppHandler(BaseHTTPRequestHandler):
                     raise ValidationError("after must be >= 0; limit must be between 0 and 2000")
                 self._json(self.manager.motor_debug.telemetry.snapshot(after, limit))
                 return
+            if path == "/api/cameras/scan":
+                self._json(self.manager.camera_scan())
+                return
+            if path == "/api/cameras/status":
+                self._json(self.manager.camera_status())
+                return
             if path == "/api/hand/poses":
                 query = parse_qs(parsed.query)
                 self._json(self.manager.hand_debug.list_poses((query.get("device_id") or [""])[0]))
@@ -5936,7 +6172,8 @@ class AppHandler(BaseHTTPRequestHandler):
                 return
             filename = path.removeprefix("/")
             if filename not in {"index.html", "app.js", "styles.css", "device.css",
-                                "motor-telemetry.js", "motor-telemetry.css"}:
+                                "motor-telemetry.js", "motor-telemetry.css",
+                                "camera-manager.js", "camera-manager.css"}:
                 self.send_error(HTTPStatus.NOT_FOUND)
                 return
             file_path = STATIC_ROOT / filename
@@ -6052,7 +6289,13 @@ class AppHandler(BaseHTTPRequestHandler):
             elif path == "/api/motor/telemetry/reset":
                 self.manager.motor_debug.telemetry.reset()
                 result = self.manager.motor_debug.telemetry.snapshot(limit=0)
+            elif path == "/api/hand/twist-calibrate":
+                result = self.manager.calibrate_twist_hand(payload)
+            elif path == "/api/hand/twist-mode":
+                result = self.manager.set_twist_mode(payload)
             elif path == "/api/hand/connect":
+                if ((self.manager._load_store().get("device") or {}).get("config") or {}).get("twist_switch_mode"):
+                    raise ValidationError("拧开关模式通过 18089 机械手平台控制；如需手动调试，请先关闭拧开关模式")
                 result = {"hand_debug": self.manager.hand_debug.connect(payload)}
             elif path == "/api/hand/disconnect":
                 result = {"hand_debug": self.manager.hand_debug.disconnect()}
@@ -6079,11 +6322,17 @@ class AppHandler(BaseHTTPRequestHandler):
                 result = self.manager.control(action)
             elif path == "/api/ik-replay/target":
                 result = self.manager.ik_replay_target(payload)
+            elif path == "/api/cameras/preview":
+                result = self.manager.camera_config_preview(payload)
+            elif path == "/api/cameras/save":
+                result = self.manager.camera_config_save(payload)
+            elif path == "/api/cameras/restart":
+                result = self.manager.camera_service_restart(payload)
             else:
                 self.send_error(HTTPStatus.NOT_FOUND)
                 return
             self._json(result)
-        except (ValidationError, TrainingPrepError, HandValidationError, RuntimeError) as exc:
+        except (ValidationError, TrainingPrepError, HandValidationError, RuntimeError, camera_manager.CameraConfigError) as exc:
             error = str(exc)
             self.manager.logger.write(
                 "warning",

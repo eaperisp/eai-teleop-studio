@@ -85,7 +85,7 @@ let activePostprocessTaskId = null;
 let taskPage = 1;
 let userInteractingUntil = 0;
 let refreshInFlight = false;
-let activeView = localStorage.getItem('teleop.activeView') || 'devices';
+let activeView = new URLSearchParams(location.search).get('view') === 'handDebug' ? 'handDebug' : (localStorage.getItem('teleop.activeView') || 'devices');
 let sidebarCollapsed = localStorage.getItem('teleop.sidebarCollapsed') === '1';
 let editingTrainingSetId = null;
 let expandedTrainingSetIds = new Set(JSON.parse(localStorage.getItem('teleop.expandedTrainingSets') || '[]'));
@@ -1742,7 +1742,46 @@ async function loadHandPoses(device = selectedHandDevice(), force = false) {
     renderHandPoseLibrary(device);
   }
 }
+let twistCalibrating = false;
+$('#handTwistCalibrate')?.addEventListener('click', async () => {
+  if (!confirm('位置校准会让手指自动运动。请确认已退出遥操、手中没有物体且无人接触手指。开始校准？')) return;
+  twistCalibrating = true;
+  renderHandDebug();
+  try {
+    const result = await api('/api/hand/twist-calibrate', {confirm_clear:true});
+    showNotice(result.message || '位置校准完成', 'success');
+    await refresh();
+  } catch (error) { showNotice(error.message); }
+  finally { twistCalibrating = false; renderHandDebug(); }
+});
+let twistModeSaving = false;
+$('#handTwistModeToggle')?.addEventListener('change', async event => {
+  const enabled = event.target.checked;
+  twistModeSaving = true;
+  event.target.disabled = true;
+  try {
+    applyState(await api('/api/hand/twist-mode', {enabled}));
+    showNotice(enabled ? '拧开关模式已开启，下次进入遥操生效' : '拧开关模式已关闭', 'success');
+  } catch (error) { showNotice(error.message); }
+  finally { twistModeSaving = false; renderHandDebug(); }
+});
 function renderHandDebug() {
+  const health = appState.hand_debug?.twist || {};
+  const healthLabel = $('#handTwistHealth');
+  if (healthLabel) {
+    healthLabel.textContent = twistCalibrating ? '正在校准，请等待手指停止运动…' :
+      health.error ? health.error : health.active ? (health.feedback?.reached ? '遥操手部反馈：已到位' : '遥操手部反馈：正在到位检查') : '进入遥操时将检查准备拧姿态是否到位。';
+    healthLabel.style.color = health.error ? '#f87171' : '';
+  }
+  if ($('#handTwistCalibrate')) $('#handTwistCalibrate').disabled = twistCalibrating || Boolean(appState.process?.running) || Boolean(health.active);
+  const toggle = $('#handTwistModeToggle');
+  if (toggle) {
+    if (!twistModeSaving) toggle.checked = Boolean(appState.device?.config?.twist_switch_mode);
+    toggle.disabled = twistCalibrating || twistModeSaving || Boolean(appState.process?.running) || !appState.device;
+    $('#handTwistModeHint').textContent = toggle.checked
+      ? '已开启 · 进入遥操后默认准备拧；通过机械手平台连接左侧 Revo2，无需在下方连接。'
+      : '已关闭 · 保持原有遥操控制方式。';
+  }
   const deviceSelect = $('#handDeviceSelect');
   if (!deviceSelect) return;
   const devices = handDevices();
@@ -3008,7 +3047,7 @@ $('#deviceForm').addEventListener('submit', async event => {
   event.preventDefault(); const f=new FormData(event.currentTarget);
   const leftEe=f.get('left_ee'), rightEe=f.get('right_ee');
   const hasMotorEndEffector = leftEe === 'motor' || rightEe === 'motor';
-  const device={name:f.get('name'),arm:f.get('arm'),ee:leftEe===rightEe?leftEe:'none',left_ee:leftEe,right_ee:rightEe,input_mode:f.get('input_mode'),display_mode:f.get('display_mode'),xr_view:f.get('xr_view') || 'head',arm_reference_mode:f.get('arm_reference_mode') || 'head_position',img_server_ip:f.get('img_server_ip') || DEFAULT_IMAGE_SERVER_IP,webrtc_server_ip:f.get('webrtc_server_ip') || DEFAULT_WEBRTC_SERVER_IP,data_dir:f.get('data_dir') || DEFAULT_DATA_DIR,network_interface:f.get('network_interface'),frequency:Number(f.get('frequency')),init_arm_pose_file:f.get('init_arm_pose_file') || '',init_arm_pose_duration:Number(f.get('init_arm_pose_duration') || 5),headless:f.has('headless'),motion:f.has('motion'),motor_button_control:hasMotorEndEffector,ik_replay_live_enable:f.has('ik_replay_live_enable'),ik_replay_live_url:f.get('ik_replay_live_url') || DEFAULT_IK_REPLAY_LIVE_URL,ik_replay_live_fps:Number(f.get('ik_replay_live_fps') || 10)};
+  const device={twist_switch_mode:Boolean(appState.device?.config?.twist_switch_mode),name:f.get('name'),arm:f.get('arm'),ee:leftEe===rightEe?leftEe:'none',left_ee:leftEe,right_ee:rightEe,input_mode:f.get('input_mode'),display_mode:f.get('display_mode'),xr_view:f.get('xr_view') || 'head',arm_reference_mode:f.get('arm_reference_mode') || 'head_position',img_server_ip:f.get('img_server_ip') || DEFAULT_IMAGE_SERVER_IP,webrtc_server_ip:f.get('webrtc_server_ip') || DEFAULT_WEBRTC_SERVER_IP,data_dir:f.get('data_dir') || DEFAULT_DATA_DIR,network_interface:f.get('network_interface'),frequency:Number(f.get('frequency')),init_arm_pose_file:f.get('init_arm_pose_file') || '',init_arm_pose_duration:Number(f.get('init_arm_pose_duration') || 5),headless:f.has('headless'),motion:f.has('motion'),motor_button_control:hasMotorEndEffector,ik_replay_live_enable:f.has('ik_replay_live_enable'),ik_replay_live_url:f.get('ik_replay_live_url') || DEFAULT_IK_REPLAY_LIVE_URL,ik_replay_live_fps:Number(f.get('ik_replay_live_fps') || 10)};
   try { deviceFormDirty=false; applyState(await api('/api/device/save',{device})); showNotice('设备配置文件已更新','success'); } catch(error){deviceFormDirty=true;showNotice(error.message);}
 });
 $('#deviceForm').addEventListener('input',()=>deviceFormDirty=true);

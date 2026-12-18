@@ -168,6 +168,7 @@ INDEX_HTML = """
     <button id="start" onclick="start()">Start</button>
     <button id="stop" style="display: none" onclick="stop()">Stop</button>
     
+    <p id="status" role="status">Click Start to connect</p>
     <div id="media">
         <video id="video" autoplay playsinline muted></video>
         <audio id="audio" autoplay></audio>
@@ -180,6 +181,11 @@ INDEX_HTML = """
 
 CLIENT_JS = """
 var pc = null;
+var videoTimeout = null;
+function showStatus(message) {
+    const status = document.getElementById('status');
+    if (status) status.textContent = message;
+}
 
 function negotiate() {
     const connection = pc;
@@ -248,6 +254,31 @@ function start() {
     // Removed STUN server check logic completely
 
     pc = new RTCPeerConnection(config);
+    const connection = pc;
+    showStatus('Connecting to camera...');
+    connection.addEventListener('connectionstatechange', () => {
+        if (pc !== connection) return;
+        if (connection.connectionState === 'failed') {
+            stop();
+            showStatus('Video connection failed (ICE/UDP). Click Start to retry.');
+        } else if (connection.connectionState === 'disconnected') {
+            showStatus('Video connection interrupted. Reconnecting...');
+        } else if (connection.connectionState === 'connected') {
+            showStatus('Connected; waiting for video frames...');
+        }
+    });
+    const video = document.getElementById('video');
+    video.onplaying = () => {
+        if (pc !== connection) return;
+        clearTimeout(videoTimeout);
+        showStatus('Video playing');
+    };
+    videoTimeout = setTimeout(() => {
+        if (pc !== connection || video.readyState >= 2) return;
+        const state = connection.connectionState;
+        stop();
+        showStatus('No video after 25 seconds (state: ' + state + '). Click Start to retry.');
+    }, 25000);
 
     pc.addEventListener('track', (evt) => {
         if (evt.track.kind == 'video') {
@@ -263,6 +294,11 @@ function start() {
 }
 
 function stop() {
+    clearTimeout(videoTimeout);
+    const video = document.getElementById('video');
+    video.onplaying = null;
+    video.srcObject = null;
+    showStatus('Stopped');
     document.getElementById('stop').style.display = 'none';
     document.getElementById('start').style.display = 'inline-block';
     if (pc) {
@@ -401,8 +437,12 @@ class WebRTC_PublisherThread(threading.Thread):
 
         pc = RTCPeerConnection()
         self._pcs.add(pc)
+        started = asyncio.get_running_loop().time()
+        logger_mp.info(f"[WebRTC] Offer on port {self._port} from {getattr(request, 'remote', 'unknown')}; mDNS={'.local' in params['sdp']}")
         try:
-            return await asyncio.wait_for(self._create_answer(pc, params), timeout=30)
+            response = await asyncio.wait_for(self._create_answer(pc, params), timeout=30)
+            logger_mp.info(f"[WebRTC] Answer ready on port {self._port} in {asyncio.get_running_loop().time() - started:.2f}s")
+            return response
         except asyncio.CancelledError:
             await self._cleanup_pc(pc)
             raise
@@ -460,6 +500,7 @@ class WebRTC_PublisherThread(threading.Thread):
 
         @pc.on("connectionstatechange")
         async def on_connectionstatechange():
+            logger_mp.info(f"[WebRTC] port={self._port} connection={pc.connectionState} ice={pc.iceConnectionState}")
             if pc.connectionState in ["failed", "closed"]:
                 await self._cleanup_pc(pc)
 
@@ -1524,6 +1565,7 @@ class ImageServer:
             internal_depth_cfg["webrtc_port"] = None
             self._rgbd_inline_depth_topics[stream_topic] = depth_topic
             rgbd_inline_depth_configs[depth_topic] = internal_depth_cfg
+        self._hotplug_configs = {**self._cam_config, **rgbd_inline_depth_configs}
         self._rgbd_dependency_topics = {
             topic
             for cfg in self._cam_config.values()
@@ -1531,6 +1573,7 @@ class ImageServer:
             for topic in (cfg.get("color_camera"), cfg.get("depth_camera"))
             if topic
         }
+        self._rgbd_dependency_topics.update(rgbd_inline_depth_configs)
         try:
             self._camera_failure_timeout = max(0.5, float(os.environ.get("XR_TELEOP_CAMERA_FAILURE_TIMEOUT", "2.0")))
         except ValueError:
@@ -1544,7 +1587,7 @@ class ImageServer:
             ]
             enabled_configs.extend(rgbd_inline_depth_configs.values())
             needs_camera_finder = any(
-                not (cfg.get("type", "uvc").lower() == "opencv" and cfg.get("direct_video_id", False))
+                not (cfg.get("type", "uvc").lower() in {"opencv", "opencv_depth"} and cfg.get("direct_video_id", False))
                 for cfg in enabled_configs
             )
             self._cam_finder = CameraFinder(realsense_enable, camera_finder_verbose) if needs_camera_finder else None
@@ -2033,7 +2076,7 @@ class ImageServer:
 
     def _hotplug_monitor(self):
         while not self._stop_event.wait(2.0):
-            for cam_topic, cam_cfg in self._cam_config.items():
+            for cam_topic, cam_cfg in self._hotplug_configs.items():
                 if not isinstance(cam_cfg, dict):
                     continue
                 if not (

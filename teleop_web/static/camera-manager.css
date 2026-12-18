@@ -1,0 +1,41 @@
+#cameraManagerView .training-panel{margin-bottom:16px}
+#cameraManagerView .training-panel-head{display:flex;justify-content:space-between;align-items:flex-start;gap:12px}
+#cameraManagerView .training-panel-head .cam-head-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.cam-banner{margin-bottom:16px;padding:12px 16px;border-radius:6px;border:1px solid var(--amber);color:var(--amber);background:rgba(255,212,90,.08);font-weight:600}
+.cam-muted{color:var(--muted)}
+.cam-tag{display:inline-flex;align-items:center;border-radius:4px;padding:2px 8px;font-size:12px;border:1px solid var(--line);white-space:nowrap}
+.cam-tag.ok{color:var(--green);border-color:rgba(56,247,131,.45)}
+.cam-tag.warn{color:var(--amber);border-color:rgba(255,212,90,.55)}
+.cam-tag.off{color:var(--muted)}
+.cam-formats{font-size:12px;white-space:normal;line-height:1.6;max-width:360px}
+#cameraManagerView td{height:auto;padding-top:10px;padding-bottom:10px;vertical-align:top}
+#cameraManagerView select{height:32px;border:1px solid var(--line);border-radius:5px;background:var(--panel-2,#fff);color:var(--text);padding:0 8px}
+.cam-roles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.cam-role{border:1px solid var(--line);border-radius:8px;padding:12px 14px;background:var(--panel-2,#fff)}
+.cam-role.unused{opacity:.7}
+.cam-role-head{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.cam-role-head h3{margin:0;font-size:15px}
+.cam-role p{margin:6px 0;font-size:12px}
+.cam-role-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:8px}
+.cam-role-grid label{display:grid;gap:5px;font-size:12px;color:var(--muted)}
+.cam-role-grid select{width:100%}
+.cam-switches{display:flex;flex-wrap:wrap;gap:18px;margin-top:10px;font-size:13px}
+.cam-switches label{display:flex;align-items:center;gap:6px}
+.cam-hint.warn{color:var(--amber)}
+.cam-messages{list-style:none;margin:0 0 10px;padding:0;display:grid;gap:4px;font-size:13px}
+.cam-messages .error{color:var(--danger)}
+.cam-messages .warn{color:var(--amber)}
+.cam-record{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
+.cam-pre{max-height:360px;overflow:auto;background:#0a0f16;color:#c9d6e2;border-radius:6px;padding:12px;font-size:12px;white-space:pre;margin:6px 0}
+.cam-yaml-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.cam-yaml-grid h4{margin:6px 0;font-size:13px}
+.cam-restart{display:flex;flex-wrap:wrap;align-items:center;gap:14px;margin:10px 0}
+.cam-restart label{display:flex;align-items:center;gap:6px}
+.cam-restart .danger{border:1px solid var(--danger);color:#fff;background:var(--danger);border-radius:6px;padding:8px 16px}
+.cam-restart .danger:disabled{opacity:.4;cursor:not-allowed}
+.cam-saved{color:var(--green);font-weight:600;margin:6px 0}
+@media(max-width:1100px){.cam-roles,.cam-yaml-grid{grid-template-columns:1fr}.cam-role-grid{grid-template-columns:1fr 1fr}}
+.cam-pre:empty{display:none}
+#cameraManagerView .training-panel>:not(.training-panel-head){margin:14px 18px}
+.cam-messages:empty{display:none}
+#cameraManagerView .cam-pre{max-width:100%}

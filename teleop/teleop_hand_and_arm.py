@@ -45,6 +45,7 @@ from teleop.robot_control.end_effectors import (
 from teleimager.image_client import ImageClient
 from teleop.utils.episode_writer import EpisodeWriter
 from teleop.utils.ik_replay_live import IKReplayLivePusher, build_ik_replay_live_payload
+from teleop.utils.twist_client import TwistClient
 from teleop.utils.ipc import IPC_Server
 from teleop.utils.motion_switcher import MotionSwitcher, LocoClientWrapper
 from sshkeyboard import listen_keyboard, stop_listening
@@ -80,6 +81,7 @@ class MotorButtonController:
         self.enabled = enabled
         self.url = url
         self.timeout = timeout
+        self.right_only = False
         self.active_action = "stop"
         self.direction_value = 0.5
         self.last_error_log_time = 0.0
@@ -89,6 +91,9 @@ class MotorButtonController:
             return
         trigger_pressed = bool(getattr(tele_data, "left_ctrl_trigger", False) or getattr(tele_data, "right_ctrl_trigger", False))
         squeeze_pressed = bool(getattr(tele_data, "left_ctrl_squeeze", False) or getattr(tele_data, "right_ctrl_squeeze", False))
+        if self.right_only:
+            trigger_pressed = bool(getattr(tele_data, "right_ctrl_trigger", False))
+            squeeze_pressed = bool(getattr(tele_data, "right_ctrl_squeeze", False))
         action = self.action_from_buttons(trigger_pressed, squeeze_pressed)
         self.direction_value = self.direction_from_action(action)
         if action == self.active_action:
@@ -477,6 +482,7 @@ if __name__ == '__main__':
     parser.add_argument('--motion', action = 'store_true', help = 'Enable motion control mode')
     parser.add_argument('--headless', action='store_true', help='Enable headless mode (no display)')
     parser.add_argument('--sim', action = 'store_true', help = 'Enable isaac simulation mode')
+    parser.add_argument('--twist-switch-mode', action='store_true', help='Left Pico trigger holds Revo2 ning; release restores pre ning.')
     parser.add_argument('--ipc', action = 'store_true', help = 'Enable IPC server to handle input; otherwise enable sshkeyboard')
     parser.add_argument('--affinity', action = 'store_true', help = 'Enable high priority and set CPU affinity mode')
     parser.add_argument('--no-camera', action='store_true',help='Disable all camera input and use XR pass-through display mode')
@@ -537,6 +543,7 @@ if __name__ == '__main__':
     init_locked_joint_targets = {}
     ik_replay_pusher = None
     motor_button_controller = None
+    twist_client = None
 
     try:
         # setup dds communication domains id
@@ -633,6 +640,11 @@ if __name__ == '__main__':
             enabled=bool(args.motor_button_control and args.input_mode == "controller"),
             url=args.motor_control_url,
         )
+        motor_button_controller.right_only = args.twist_switch_mode
+        if args.twist_switch_mode:
+            if args.input_mode != "controller" or left_ee not in ("none", "rubber") or right_ee not in PASSIVE_END_EFFECTORS:
+                raise ValueError("拧开关模式需要手柄输入，左侧选择无/橡胶手（由机械手平台控制 Revo2），右侧无/橡胶手/电机")
+            twist_client = TwistClient(logger=logger_mp)
         if args.motor_button_control and args.input_mode != "controller":
             logger_mp.warning("PICO motor button control is ignored because input_mode is not controller.")
         elif motor_button_controller.enabled:
@@ -810,6 +822,8 @@ if __name__ == '__main__':
                                      task_steps = args.task_steps,
                                      frequency = args.frequency, 
                                      rerun_log = not args.headless)
+            if args.twist_switch_mode:
+                recorder.info["joint_names"]["left_ee"] = ["thumb_flex", "thumb_abduction", "index", "middle", "ring", "pinky"]
             if left_ee == "motor":
                 recorder.info["joint_names"]["left_ee"] = ["motor_direction"]
             if right_ee == "motor":
@@ -852,6 +866,8 @@ if __name__ == '__main__':
                         tv_wrapper.render_to_xr(head_img.bgr)
 
         logger_mp.info("---------------------🚀start Tracking🚀-------------------------")
+        if twist_client is not None and not STOP:
+            twist_client.start()
         arm_ctrl.speed_gradual_max()
 
         image_frames = {camera_name: None for camera_name in record_camera_names}
@@ -893,6 +909,10 @@ if __name__ == '__main__':
 
             # get xr's tele data
             tele_data = tv_wrapper.get_tele_data()
+            if twist_client is not None:
+                if twist_client.error:
+                    raise RuntimeError(twist_client.error)
+                twist_client.update(tele_data)
             external_arm_target = get_external_arm_target()
             if args.ee in ("dex3", "inspire_ftp", "inspire_dfx", "brainco")  and args.input_mode == "hand":
                 with left_hand_pos_array.get_lock():
@@ -1079,6 +1099,9 @@ if __name__ == '__main__':
                         right_ee_state = [motor_direction]
                         right_hand_action = [motor_direction]
 
+                if twist_client is not None:
+                    left_ee_state, left_hand_action = twist_client.snapshot()
+
                 # arm state and action
                 left_arm_state  = current_lr_arm_q[:7]
                 right_arm_state = current_lr_arm_q[-7:]
@@ -1177,6 +1200,8 @@ if __name__ == '__main__':
         import traceback
         logger_mp.error(traceback.format_exc())
     finally:
+        if twist_client is not None:
+            twist_client.close()
         try:
             if motor_button_controller is not None:
                 motor_button_controller.stop()

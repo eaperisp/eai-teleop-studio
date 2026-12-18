@@ -1178,6 +1178,7 @@ class H2_ArmController:
         ]
         self._locked_joint_values = {member.value for member in self._locked_joint_indices}
         self.locked_q_target = self.all_motor_q.copy()
+        self._head_joint_indices = (H2_JointIndex.kHeadPitch, H2_JointIndex.kHeadYaw)
         logger_mp.debug(f"Current all body motor state q:\n{self.all_motor_q} \n")
         logger_mp.debug(f"Current two arms motor state q:\n{self.get_current_dual_arm_q()}\n")
         logger_mp.info("Lock all joints except two arms...")
@@ -1193,8 +1194,20 @@ class H2_ArmController:
                 logger_mp.info(
                     f"Motor {id.value} ({id.name}): kp={self.msg.motor_cmd[id].kp}, kd={self.msg.motor_cmd[id].kd}"
                 )
+            # H2 rt/arm_sdk also owns head pitch/yaw (see Unitree h2_arm_sdk_dds_example).
+            # Leaving them at kp=kd=0 under weight 1.0 makes the head go limp, so hold
+            # them at the startup pose with the example's head gains.
+            for id in self._head_joint_indices:
+                self.msg.motor_cmd[id].kp = 30.0
+                self.msg.motor_cmd[id].kd = 1.0
+                self.msg.motor_cmd[id].q = self.all_motor_q[id]
+                self.msg.motor_cmd[id].dq = 0.0
+                self.msg.motor_cmd[id].tau = 0.0
+                logger_mp.info(
+                    f"Motor {id.value} ({id.name}): kp={self.msg.motor_cmd[id].kp}, kd={self.msg.motor_cmd[id].kd} (head hold)"
+                )
             self.msg.motor_cmd[H2_JointIndex.kNotUsedJoint0].q = 1.0
-            logger_mp.info("H2 arm_sdk arm-only command initialized.")
+            logger_mp.info("H2 arm_sdk arm + head-hold command initialized.")
         else:
             for id in H2_JointIndex:
                 self.msg.motor_cmd[id].mode = 1
@@ -1263,6 +1276,10 @@ class H2_ArmController:
 
             if self.motion_mode:
                 self.msg.motor_cmd[H2_JointIndex.kNotUsedJoint0].q = 1.0
+                for id in self._head_joint_indices:
+                    self.msg.motor_cmd[id].q = locked_q_target[id]
+                    self.msg.motor_cmd[id].dq = 0
+                    self.msg.motor_cmd[id].tau = 0
             else:
                 for id in self._locked_joint_indices:
                     self.msg.motor_cmd[id].q = locked_q_target[id]

@@ -24,8 +24,10 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from hand_web.core.models import ValidationError  # noqa: E402
+from hand_web.core.twist_control import TwistSession
 from hand_web.core.pose_store import PoseStore  # noqa: E402
 from hand_web.core.service import HandControlService, load_config  # noqa: E402
+from hand_web.core.arm_sessions import ArmHandSessions  # noqa: E402
 from hand_web.vision import VisionManager  # noqa: E402
 from teleop.utils.daily_file_logger import DailyFileLogger  # noqa: E402
 
@@ -121,6 +123,7 @@ class ExclusiveThreadingHTTPServer(ThreadingHTTPServer):
 
 class HandWebHandler(BaseHTTPRequestHandler):
     service: HandControlService
+    arm_sessions: ArmHandSessions
     vision: VisionManager
     poses: PoseStore
     logger: DailyFileLogger
@@ -132,11 +135,17 @@ class HandWebHandler(BaseHTTPRequestHandler):
         path = parsed.path
         error: str | None = None
         try:
+            if path == "/api/twist/status":
+                self._json(self.twist.status())
+                return
             if path == "/api/devices":
                 self._json(self.service.devices())
                 return
             if path == "/api/status":
                 self._json(self.service.status())
+                return
+            if path in {"/api/arms/left/status", "/api/arms/right/status"}:
+                self._json(self.arm_sessions.status(path.split("/")[3]))
                 return
             if path == "/api/poses":
                 device_id = (parse_qs(parsed.query).get("device_id") or [""])[0]
@@ -194,7 +203,7 @@ class HandWebHandler(BaseHTTPRequestHandler):
                 return
 
             payload = self._read_json()
-            self._continuous_command = path == "/api/command" and payload.get("continuous") is True
+            self._continuous_command = path == "/api/twist/update" or (path == "/api/command" and payload.get("continuous") is True)
             if not self._continuous_command:
                 self.logger.write(
                     "info",
@@ -202,7 +211,30 @@ class HandWebHandler(BaseHTTPRequestHandler):
                     path=path,
                     client=self.client_address[0],
                 )
-            if path == "/api/connect":
+            if path == "/api/twist/start":
+                self._require_vision_stopped()
+                result = self.twist.start()
+            elif path == "/api/twist/calibrate":
+                self._require_vision_stopped()
+                if payload.get('confirm_clear') is not True:
+                    raise ValueError('请确认手指周围已清空')
+                with self.twist.lock:
+                    if self.twist.token:
+                        raise ValueError('请先退出遥操，再校准位置')
+                    self.twist._connect()
+                    result = self.service.calibrate()
+                    self.twist.error = ''
+                    self.twist.last_feedback = {}
+            elif path == "/api/twist/update":
+                result = self.twist.update(payload)
+            elif path == "/api/twist/stop":
+                result = self.twist.stop(payload)
+            elif path in {"/api/arms/left/connect", "/api/arms/right/connect"}:
+                self._require_vision_stopped()
+                result = self.arm_sessions.connect(path.split("/")[3], payload)
+            elif path in {"/api/arms/left/command", "/api/arms/right/command"}:
+                result = self.arm_sessions.command(path.split("/")[3], payload)
+            elif path == "/api/connect":
                 self._require_vision_stopped()
                 result = self.service.connect(payload)
             elif path == "/api/disconnect":
@@ -212,6 +244,8 @@ class HandWebHandler(BaseHTTPRequestHandler):
                 payload["source"] = "manual"
                 result = self.service.command(payload)
             elif path == "/api/stop":
+                if self.twist.status()["active"]:
+                    self.twist.stop()
                 result = self.vision.stop() if self.vision.status()["running"] else self.service.stop()
             elif path == "/api/vision/start":
                 result = self.vision.start(payload)
@@ -370,7 +404,7 @@ class HandWebHandler(BaseHTTPRequestHandler):
         status = int(getattr(self, "_last_status", HTTPStatus.OK))
         if method == "GET" and path in {"/api/status", "/api/vision/status", "/api/vision/frame", "/api/vision/calibration"} and status < 400 and not error:
             return
-        if method == "POST" and path in {"/api/command", "/api/vision/frame"} and self._continuous_command and status < 400 and not error:
+        if method == "POST" and path in {"/api/command", "/api/vision/frame", "/api/twist/update"} and self._continuous_command and status < 400 and not error:
             return
         duration_ms = round((time.perf_counter() - started) * 1000, 1)
         level = "error" if status >= 500 else "warning" if status >= 400 else "access"
@@ -433,8 +467,10 @@ def main() -> None:
     vision = VisionManager(service, logger=logger)
     poses = PoseStore(config_path.with_name("poses.json"), logger=logger)
     HandWebHandler.service = service
+    HandWebHandler.arm_sessions = ArmHandSessions(service)
     HandWebHandler.vision = vision
     HandWebHandler.poses = poses
+    HandWebHandler.twist = TwistSession(service, poses)
     HandWebHandler.logger = logger
     try:
         server = ExclusiveThreadingHTTPServer((host, port), HandWebHandler)
@@ -470,6 +506,8 @@ def main() -> None:
         pass
     finally:
         logger.write("info", "hand web server stopping")
+        HandWebHandler.twist.close()
+        HandWebHandler.arm_sessions.close()
         vision.close()
         service.close()
         server.server_close()

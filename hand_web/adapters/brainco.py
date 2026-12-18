@@ -35,6 +35,9 @@ class BraincoAdapter:
         else:
             raise ValueError(f"强脑 Revo2 不支持通信方式: {transport}")
 
+        if transport == "modbus" and options.get("strict_port"):
+            sdk_options["strict_port"] = True
+
         self._sdk = BraincoHandSDK(transport, **sdk_options)
         self._transport = transport
         return self._sdk.connect()
@@ -61,6 +64,14 @@ class BraincoAdapter:
     ) -> dict[str, Any]:
         if self._sdk is None:
             raise RuntimeError("Revo2 尚未连接")
+        status = self._sdk.status()
+        hand = (status.get("hands") or {}).get(side) or {}
+        actual = hand.get("positions")
+        if not (status.get("connected") and hand.get("online")
+                and isinstance(actual, list) and len(actual) == 6):
+            label = "左手" if side == "left" else "右手"
+            raise RuntimeError(status.get("error") or
+                               f"{label}未收到强脑灵巧手实时反馈，请检查数据线、供电和串口转 DDS 服务")
         sent = self._sdk.command(side, positions, duration_ms)
         return {
             "ok": True,
@@ -68,6 +79,11 @@ class BraincoAdapter:
             "side": side,
             "positions": sent,
         }
+
+    def calibrate(self) -> dict[str, Any]:
+        if self._sdk is None:
+            raise RuntimeError('Revo2 尚未连接')
+        return self._sdk.calibrate()
 
     def stop(self) -> dict[str, Any]:
         if self._sdk is None:
