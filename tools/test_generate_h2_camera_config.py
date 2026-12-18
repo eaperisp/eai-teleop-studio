@@ -13,6 +13,38 @@ from tools import generate_h2_camera_config as gen
 from tools.generate_h2_camera_config import build_config, selected_camera_names, selected_depth_roles
 
 
+class VideoProbeTests(unittest.TestCase):
+    def test_missing_utility_and_timeout_are_diagnostic(self):
+        for failure, message in ((FileNotFoundError(), "v4l-utils"),
+                                 (subprocess.TimeoutExpired("v4l2-ctl", 2), "超时")):
+            with patch.object(gen.subprocess, "check_output", side_effect=failure):
+                self.assertIn(message, gen.run_v4l2("/dev/video30")[1])
+
+    def test_probe_preserves_formats_and_metadata_nodes(self):
+        with patch.object(gen.subprocess, "check_output", side_effect=[
+            "[0]: 'YUYV'\nSize: Discrete 1920x1080\n", "Type: Video Capture",
+        ]):
+            output, error = gen.run_v4l2("/dev/video6")
+            self.assertFalse(error)
+            self.assertEqual(gen.parse_formats(output)[1]["YUYV"], ((1920, 1080),))
+            output, error = gen.run_v4l2("/dev/video7")
+            self.assertFalse(error)
+            self.assertEqual(gen.parse_formats(output), ((), {}))
+
+    def test_list_explains_permission_denied_once(self):
+        failure = subprocess.CalledProcessError(1, "v4l2-ctl", output="Failed to open /dev/video6: Permission denied")
+        with patch.object(gen.subprocess, "check_output", side_effect=failure):
+            _, error = gen.run_v4l2("/dev/video6")
+        node = gen.VideoNode("/dev/video6", 6, 0, "1.4", "A", "", (), {}, "5000Mbps", error)
+        out, err = io.StringIO(), io.StringIO()
+        with patch.object(gen, "discover_video_nodes", return_value=[node, node]), \
+                patch.object(gen.sys, "argv", ["tool", "--list"]), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            self.assertEqual(gen.main(), 1)
+        self.assertIn("kind=error", out.getvalue())
+        self.assertEqual(err.getvalue().count("video 组"), 1)
+
+
 class GenerateH2CameraConfigTests(unittest.TestCase):
     def test_four_serials_without_depth_only_generate_rgb(self):
         args = gen.parse_args([

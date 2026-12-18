@@ -19,7 +19,11 @@ dependencies = [
 # execute pip install -e ".[server]" to install server dependencies
 server = [
     "aiohttp",
-    "aiortc",
+    # H2 runs Python 3.10. Keep the Chrome-tested DTLS stack together.
+    "aiortc; python_version < '3.10'",
+    "aiortc==1.15.0; python_version >= '3.10'",
+    "cryptography==46.0.7; python_version >= '3.10'",
+    "pyOpenSSL==25.3.0; python_version >= '3.10'",
     "pupil-labs-uvc",
     "psutil",
     "av",

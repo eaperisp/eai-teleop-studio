@@ -40,6 +40,7 @@ import shutil
 import subprocess
 import sys
 import time
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
@@ -83,6 +84,7 @@ class VideoNode:
     formats: tuple[str, ...]
     sizes_by_format: dict[str, tuple[tuple[int, int], ...]]
     usb_speed: str | None
+    probe_error: str = ""
 
 
 def read_text(path: Path) -> str:
@@ -117,16 +119,29 @@ def usb_speed_from_device_path(device_path: Path) -> str | None:
     return None
 
 
-def run_v4l2(video_path: str) -> str:
+def run_v4l2(video_path: str) -> tuple[str, str]:
+    """Distinguish a successful probe of a metadata node from a failed query."""
     try:
-        return subprocess.check_output(
+        output = subprocess.check_output(
             ["v4l2-ctl", "-d", video_path, "--list-formats-ext"],
-            stderr=subprocess.DEVNULL,
+            stderr=subprocess.STDOUT,
             text=True,
+            errors="replace",
+            env=dict(os.environ, LC_ALL="C"),
             timeout=2,
         )
-    except (OSError, subprocess.SubprocessError):
-        return ""
+    except FileNotFoundError:
+        return "", "缺少 v4l2-ctl，请安装 v4l-utils。"
+    except subprocess.TimeoutExpired:
+        return "", "v4l2-ctl 查询格式超时。"
+    except subprocess.CalledProcessError as exc:
+        detail = (exc.output or "").strip()
+        if "Permission denied" in detail:
+            return "", "没有视频设备权限。请检查 id -nG 中的 video 组，加入后重新登录 SSH。"
+        return "", detail.replace(video_path, "/dev/video*")[:180] or f"v4l2-ctl 退出码 {exc.returncode}"
+    except OSError as exc:
+        return "", str(exc)
+    return output, ""
 
 
 def parse_formats(output: str) -> tuple[tuple[str, ...], dict[str, tuple[tuple[int, int], ...]]]:
@@ -170,7 +185,8 @@ def discover_video_nodes() -> list[VideoNode]:
         except ValueError:
             index = None
         video_path = f"/dev/{sysfs_path.name}"
-        formats, sizes_by_format = parse_formats(run_v4l2(video_path))
+        output, probe_error = run_v4l2(video_path)
+        formats, sizes_by_format = parse_formats(output)
         nodes.append(
             VideoNode(
                 path=video_path,
@@ -182,6 +198,7 @@ def discover_video_nodes() -> list[VideoNode]:
                 formats=formats,
                 sizes_by_format=sizes_by_format,
                 usb_speed=usb_speed_from_device_path(device_path),
+                probe_error=probe_error,
             )
         )
     return nodes
@@ -382,6 +399,8 @@ def print_node_list(nodes: list[VideoNode]) -> None:
         return
     for node in nodes:
         kind = "depth" if is_depth_node(node) else ("rgb" if is_color_node(node) else "skip")
+        if node.probe_error:
+            kind = "error"
         sizes = []
         for fmt, fmt_sizes in node.sizes_by_format.items():
             advertised = ",".join(f"{width}x{height}" for width, height in fmt_sizes)
@@ -777,9 +796,12 @@ def main() -> int:
     if args.reset_all:
         return reset_all_cameras(args.dry_run)
     nodes = discover_video_nodes()
+    failures = Counter(node.probe_error for node in nodes if node.probe_error)
+    for error, count in failures.items():
+        print(f"[警告] {count} 个视频节点查询失败。{error}", file=sys.stderr)
     if args.list:
         print_node_list(nodes)
-        return 0
+        return int(bool(failures) and not any(node.formats for node in nodes))
 
     blocks = build_config(args, nodes)
     yaml_text = render_config(blocks, args.date)

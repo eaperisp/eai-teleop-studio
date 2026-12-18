@@ -23,6 +23,9 @@ Install and enable project systemd services. If no service is provided, all
 services are installed:
   ${SERVICES[*]}
 
+H2 video services run a WebRTC self-test before installation. Camera capture
+also adds robot to the video group and disables NetworkManager Wi-Fi power saving.
+
 Project root is detected as:
   ${PROJECT_ROOT}
 EOF
@@ -38,6 +41,29 @@ if [[ "$#" -gt 0 ]]; then
   SERVICES=("$@")
 fi
 
+check_video=false
+init_box=false
+for service in "${SERVICES[@]}"; do
+  if [[ ! -f "${PROJECT_ROOT}/systemd/${service}" ]]; then
+    echo "ERROR: service file not found: ${service}" >&2
+    exit 1
+  fi
+  case "$service" in
+    teleimager-camera-capture.service) check_video=true; init_box=true ;;
+    h2-scene-relay.service) check_video=true ;;
+  esac
+done
+
+# Fail before touching any running units. Use the same user and interpreter
+# as the H2 systemd templates, without inheriting the caller's Python packages.
+if [[ "$check_video" == true ]]; then
+  runuser -u robot -- /home/robot/miniconda3/envs/teleimager/bin/python -I -B \
+    "${SCRIPT_DIR}/check_h2_webrtc.py"
+fi
+if [[ "$init_box" == true ]]; then
+  bash "${SCRIPT_DIR}/init_h2_box.sh"
+fi
+
 install -d -o robot -g robot -m 775 \
   "${PROJECT_ROOT}/logs/app" \
   "${PROJECT_ROOT}/logs/system" \
@@ -47,10 +73,6 @@ install -d -o robot -g robot -m 775 \
 for service in "${SERVICES[@]}"; do
   src="${PROJECT_ROOT}/systemd/${service}"
   dst="/etc/systemd/system/${service}"
-  if [[ ! -f "${src}" ]]; then
-    echo "ERROR: service file not found: ${src}" >&2
-    exit 1
-  fi
   sed "s#@PROJECT_ROOT@#${PROJECT_ROOT}#g" "${src}" > "${dst}"
   chmod 0644 "${dst}"
   echo "Installed ${dst}"

@@ -36,7 +36,7 @@ sudo apt update
 sudo apt install -y \
   git curl wget rsync build-essential python3-dev cmake \
   ffmpeg libusb-1.0-0-dev libturbojpeg0-dev v4l-utils openssl \
-  netcat-openbsd
+  netcat-openbsd iw
 ```
 
 安装 Miniconda：
@@ -59,6 +59,17 @@ git clone -b feature/h2 https://github.com/eaperisp/eai-teleop-studio eai-teleop
 cd eai-teleop-studio
 ```
 
+## H2 盒子初始化
+
+新盒子或重装系统后，在首次列出相机前运行一次。脚本会把 `robot` 追加到 `video` 组，保留原有用户组，并关闭 NetworkManager 的 Wi-Fi 省电。重复执行不会重置相机或重启网络。
+
+```bash
+cd /home/robot/eai-teleop-studio
+sudo bash scripts/init_h2_box.sh
+```
+
+如果刚加入 `video` 组，请重新登录 SSH，再用 `id -nG` 确认当前会话包含 `video`。已有 SSH 终端和 tmux 会话不会自动刷新用户组。
+
 ## Python环境
 
 本部署拆成 3 个运行环境：
@@ -76,8 +87,14 @@ conda create -n teleimager python=3.10 numpy=1.26.4 -y --override-channels -c co
 conda activate teleimager
 
 cd /home/robot/eai-teleop-studio
-pip install -e "teleop/teleimager[server]" -i https://pypi.tuna.tsinghua.edu.cn/simple
+python -m pip install -e "teleop/teleimager[server]" -i https://pypi.tuna.tsinghua.edu.cn/simple
+python -m pip check
+python -I -B scripts/check_h2_webrtc.py
 ```
+
+H2 的 Python 3.10 服务端固定使用 `aiortc 1.15.0`、`cryptography 46.0.7` 和 `pyOpenSSL 25.3.0`。新装和重装盒子都要执行上面的安装命令，已有环境可跳过创建环境的步骤。只拉取代码不会更新已安装的依赖。
+
+自检在本机建立两个 WebRTC 端点，完成 ICE、DTLS 协商并解码一帧模拟 H.264 视频。无需插相机或连接外网。出现 `unverified H2 WebRTC dependencies` 时，先在 `teleimager` 环境重新安装上面的服务端依赖，再运行自检。手动升级这些依赖前，应同时验证相机端口和工作站浏览器播放。
 
 ### 数据采集服务 teleop
 
@@ -176,6 +193,8 @@ cd /home/robot/eai-teleop-studio
 conda activate teleimager
 python tools/generate_h2_camera_config.py --list
 ```
+
+如果序列号和 USB 速率正常，但所有节点都显示 `formats=-`，先运行 `id -nG`，再用 `v4l2-ctl -d /dev/videoX --list-formats-ext` 检查实际的彩色节点。提示 `Permission denied` 时按上面的盒子初始化步骤处理。个别元数据节点显示 `kind=skip` 是正常现象。格式查询失败的节点会显示 `kind=error`，请先看命令行中的错误提示。
 
 #### 相机被占用或缺少视频节点
 
@@ -312,11 +331,34 @@ python teleop/teleimager/examples/head_depth_client_demo.py --host 127.0.0.1 --f
 
 ### systemd 安装相机服务
 
+安装程序会先以 `robot` 用户执行 WebRTC 自检，失败时会在替换服务文件和重启之前退出。通过后会再次执行盒子初始化，并启用和启动相机服务。重复安装会重启相机服务，请避开采集任务。
+
 ```bash
 cd /home/robot/eai-teleop-studio
 sudo bash scripts/install_autostart_services.sh teleimager-camera-capture.service
-sudo systemctl restart teleimager-camera-capture.service
 ```
+
+#### H2 盒子 Wi-Fi 省电设置
+
+相机服务安装程序自动识别 NetworkManager 的无线网卡，将系统默认值和当前活动的 Wi-Fi 配置设为 `wifi.powersave=2`，并立即关闭网卡省电。系统默认值保存在 `/etc/NetworkManager/conf.d/zz-wifi-powersave-off.conf`。脚本不会重启网络、切换 AP 或修改有线网口。没有无线设备或没有运行 NetworkManager 的主机会跳过此步骤。其他已保存的网络如果显式启用了省电，连接后可单独再运行一次设置。
+
+```bash
+# 只检查当前状态
+sudo python3 -I scripts/h2_wifi.py --check
+# 单独应用设置，无需重启相机服务
+sudo python3 -I scripts/h2_wifi.py
+```
+
+#### 验证真实相机的 WebRTC 首帧
+
+服务启动后，选择已启用的 RGB 相机端口。下面以躯干相机为例。
+
+```bash
+conda activate teleimager
+python -I -B scripts/check_h2_webrtc.py --port 60002
+```
+
+看到 `DTLS=connected` 和实际解码分辨率后，在工作站打开 `https://<盒子 IP>:60002/`，点击 Start 验证无线链路。端口模式只连接盒子本机的 HTTPS 服务，不保存图像。连接被拒绝时先检查服务、USB 设备占用和对应端口。若 ICE 已完成而 DTLS 超时，检查服务实际使用的 Python 环境及 `systemctl cat teleimager-camera-capture.service` 中的 `PYTHONPATH` 覆盖项。若 DTLS 已连接但没有首帧，再检查相机输出和 USB 速率。
 
 常用命令：
 
@@ -383,8 +425,7 @@ VR 相机视角: head
 
 ```bash
 cd /home/robot/eai-teleop-studio
-sudo bash scripts/install_autostart_services.sh xr-teleop-web.service
-sudo systemctl restart xr-teleop-web.service
+sudo bash scripts/install_autostart_services.sh h2-scene-relay.service xr-teleop-web.service
 ```
 
 常用命令：
