@@ -147,15 +147,31 @@
   async function stream(card) {
     const {camera, image, controller: {signal}} = card;
     const url = '/api/scene/' + encodeURIComponent(camera.name);
+    let retry = false;
     while (!signal.aborted) {
       let error;
+      let played = false;
       if (camera.webrtc_ready) {
         update(card, '连接中', '正在连接 WebRTC…');
         try {
           await LiveVideo.receive(image, url, camera.codec, signal, stats => {
+            played = true;
             if (!signal.aborted) update(card, 'WebRTC' + (stats.codec ? ' · ' + stats.codec : ''), '', stats);
           });
         } catch (e) { error = e; }
+        // A brief stall on Wi-Fi should not switch a playing H.264 stream to
+        // full-size JPEGs, which demand considerably more bandwidth.
+        if (played && !signal.aborted) {
+          retry = true;
+          update(card, '重连中', '画面中断，正在恢复 WebRTC…');
+          await delay(500, signal);
+          continue;
+        }
+        if (retry && !signal.aborted) {
+          retry = false;
+          await delay(1000, signal);
+          continue;
+        }
       }
       if (!signal.aborted && camera.zmq_port) {
         update(card, '连接中', error ? 'WebRTC 暂不可用，正在切换到 ZMQ…' : '正在连接 ZMQ…');

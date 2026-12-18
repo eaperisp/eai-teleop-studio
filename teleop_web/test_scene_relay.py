@@ -71,6 +71,7 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(r.status, 200)
                         answer = await r.json()
                     self.assertNotIn(" typ srflx", answer["sdp"])
+                    self.assertIn("rtx/90000", answer["sdp"].lower())
                     await pc.setRemoteDescription(RTCSessionDescription(**answer))
                     f = await asyncio.wait_for(video.receiver.track.recv(), 6)
                     self.assertEqual((f.width, f.height), (1920, 1080))

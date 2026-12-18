@@ -131,7 +131,10 @@ class Relay:
         try:
             sender = pc.addTransceiver(track, direction="sendonly")
             capabilities = RTCRtpSender.getCapabilities("video")
-            sender.setCodecPreferences([c for c in capabilities.codecs if c.mimeType.lower() == "video/" + codec])
+            # Keep RTX alongside the selected codec so receivers can repair a lost
+            # fragment without waiting for a complete new keyframe.
+            sender.setCodecPreferences([c for c in capabilities.codecs
+                                        if c.mimeType.lower() in ("video/" + codec, "video/rtx")])
             await pc.setRemoteDescription(RTCSessionDescription(sdp=payload["sdp"], type="offer"))
             await pc.setLocalDescription(await pc.createAnswer())
             return web.json_response({"type": "answer", "sdp": pc.localDescription.sdp},
