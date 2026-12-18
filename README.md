@@ -86,7 +86,7 @@ conda create -n teleimager python=3.10 numpy=1.26.4 -y --override-channels -c co
 conda activate teleimager
 
 cd /home/robot/eai-teleop-studio
-pip install -e "teleop/teleimager[server]"
+pip install -e "teleop/teleimager[server]" -i https://pypi.tuna.tsinghua.edu.cn/simple
 ```
 
 ### 数据采集服务 teleop
@@ -96,10 +96,16 @@ conda create -n teleop python=3.10 pinocchio=3.1.0 numpy=1.26.4 -y --override-ch
 conda activate teleop
 
 cd /home/robot/eai-teleop-studio
-pip install -r requirements.txt
-pip install -e teleop/teleimager --no-deps
-pip install -e teleop/televuer
-pip install -e teleop/robot_control/dex-retargeting
+# 更新 pip
+python -m pip install -U pip -i https://pypi.tuna.tsinghua.edu.cn/simple
+
+# 依赖清单
+python -m pip install -r requirements.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
+
+# 可编辑本地包
+python -m pip install -e teleop/televuer -i https://pypi.tuna.tsinghua.edu.cn/simple
+python -m pip install -e teleop/robot_control/dex-retargeting -i https://pypi.tuna.tsinghua.edu.cn/simple
+
 ```
 
 安装 Unitree SDK：
