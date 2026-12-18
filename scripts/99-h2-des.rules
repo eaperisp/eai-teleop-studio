@@ -1,0 +1,3 @@
+# H2 DES-F140. Give only the console's group access to the module and its USB camera.
+SUBSYSTEM=="tty", KERNEL=="ttyACM[0-9]*", ATTRS{idVendor}=="0483", ATTRS{idProduct}=="5740", ATTRS{product}=="Acoustic imager", GROUP="robot", MODE="0660"
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="1bcf", ATTR{idProduct}=="28c4", ATTR{manufacturer}=="RH-FAY-250612", ATTR{product}=="Depstech webcam MIC", GROUP="robot", MODE="0660"

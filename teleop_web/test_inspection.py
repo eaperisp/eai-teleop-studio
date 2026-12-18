@@ -250,6 +250,26 @@ class ProtocolTests(unittest.TestCase):
 
 
 class AcousticTests(unittest.TestCase):
+    def test_acm_permissions_and_sdk_scan(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from teleop_web.des_worker import check_acm_access
+        with TemporaryDirectory() as tmp, patch("teleop_web.des_worker.os.access") as access:
+            root = Path(tmp)
+            tty = root / "ttyACM2"
+            (tty / "device").mkdir(parents=True)
+            (tty / "product").write_text("Other USB hardware")
+            check_acm_access(0, root)
+            access.assert_not_called()
+            (tty / "product").write_text("Acoustic imager\n")
+            access.return_value = False
+            with self.assertRaisesRegex(RuntimeError, "无权读写 /dev/ttyACM2"):
+                check_acm_access(1, root)
+            access.return_value = True
+            with self.assertRaisesRegex(RuntimeError, "SDK 枚举为 0"):
+                check_acm_access(0, root)
+            check_acm_access(1, root)
+
     def test_ranges(self):
         self.assertEqual(acoustic_settings({})["mains"],50)
         for p in [{"high":19},{"low":float("nan")},{"mains":40},{"range":20},{"high":101}]:

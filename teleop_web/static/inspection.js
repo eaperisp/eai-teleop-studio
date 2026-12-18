@@ -44,7 +44,6 @@
         <dl class="ix-desc" id="ix-info"></dl>
         <button class="primary" id="ix-connect">开始采集</button>
         <p id="ix-error" class="ix-warning" role="alert" hidden></p>
-        <section id="ix-usb" class="ix-split" hidden><strong>扩展坞端口</strong><dl class="ix-desc" id="ix-ports"></dl><p>端口编号来自系统。插拔后会自动刷新，重新采集可复查 SDK。</p></section>
         <div id="ix-options" hidden>
           <fieldset id="ix-motion">
             <div class="ix-form">
@@ -98,8 +97,13 @@
     latest=d;
     const sound = device==='acoustic';
     const ready=sound ? d.live : d.ready;
-    const warn=message || d.error || (!sound && d.infrared_ok===false ? '红外机芯自检异常，已暂停测温' : '');
-    text('state',ready?(sound?'采集中':'控制在线'):d.live?'仅视频在线':warn?'连接异常':d.running?'连接中':'未连接');
+    const usbSound=sound && (d.hubs || []).some(h=>h.ports.some(p=>
+      p.vid==='0483' && p.pid==='5740' && p.product==='Acoustic imager'));
+    // During standby /devices and errors are from the last SDK scan. Hub data is live.
+    const standby=usbSound && d.running===false;
+    const replug=standby && /未检测到声纹模块|-105/.test(d.error || '');
+    const warn=message || (!replug && d.error) || (!sound && d.infrared_ok===false ? '红外机芯自检异常，已暂停测温' : '');
+    text('state',ready?(sound?'采集中':'控制在线'):d.live?'仅视频在线':warn?'连接异常':d.running?'连接中':standby?'USB 已接入':'未连接');
     el('state').className='ix-badge '+(ready?'live':warn?'warn':'');
     text('connect',d.running?(sound?'停止采集':'断开云台'):(sound?'开始采集':'连接云台'));
     el('connect').className=d.running?'plain':'primary';
@@ -110,8 +114,8 @@
     el('image').hidden=!d.jpeg;
     if(d.jpeg) el('image').src='data:image/jpeg;base64,'+d.jpeg;
     else el('image').removeAttribute('src');
-    text('placeholder',d.running?'等待视频帧':sound?'等待声纹采集':'云台未连接');
-    text('help',sound?'连接 DES-F140 后显示声场分布与局放图谱':'检查云台供电与网口，连接后显示实时视频');
+    text('placeholder',d.running?'等待视频帧':sound?(standby?'已识别声纹设备':'等待声纹采集'):'云台未连接');
+    text('help',sound?(standby?'点击开始采集，重新检测模块并查看声场与局放图谱':'连接 DES-F140 后显示声场分布与局放图谱'):'检查云台供电与网口，连接后显示实时视频');
     el('save').disabled=!(d.live||d.temperature);
     const facts=sound?[
       ['峰值声压级',Number.isFinite(d.peak)?d.peak.toFixed(1)+' dB':'—'],
@@ -121,7 +125,7 @@
        [d.kind==='area'?'区域最高温':'点温',val(d.kind==='area'?d.temperature?.maximum:d.temperature?.point,' ℃')]];
     facts.forEach(([k,v],i)=>{text('key'+i,k);text('val'+i,v)});
     const info=sound?[
-      ['SDK',d.sdk || (d.installed==null?'正在检测':d.installed?'已部署，待检测':'未部署')],['USB 模块',val(d.devices,' 台')],
+      ['SDK',d.sdk || (d.installed==null?'正在检测':d.installed?'已部署，待检测':'未部署')],['SDK 模块',standby && !warn?'待采集确认':val(d.devices,' 台')],
       ['麦克风',val(d.channels,' 通道')],['采样率',val(d.rate/1000,' kHz')],['固件',d.firmware||'—']
     ]:[['设备地址',d.host||'—'],['控制端口','UDP 1030'],['视频端口','RTSP 558'],['版本',d.version||'—'],
        ['测温机芯',d.radiometric==null?'待检测':d.radiometric?'测温版':'观瞄版'],['红外自检',d.infrared_ok==null?'待检测':d.infrared_ok?'正常':'异常'],['自检位',Number.isInteger(d.self_test)?'0x'+d.self_test.toString(16).toUpperCase():'—']];
@@ -129,16 +133,7 @@
       const div=document.createElement('div'),dt=document.createElement('dt'),dd=document.createElement('dd');
       dt.textContent=k;dd.textContent=v;div.append(dt,dd);return div;
     }));
-    el('usb').hidden=!sound||!d.hubs?.length;
     if(sound){
-      el('ports').replaceChildren(...(d.hubs||[]).flatMap(h=>h.ports.map(p=>{
-        const row=document.createElement('div'), k=document.createElement('dt'), v=document.createElement('dd');
-        k.textContent=h.path+' · 端口 '+p.port;
-        const key=p.vid+':'+p.pid;
-        v.textContent=p.product ? ({'0403:6010':'双串口 · FTDI','0bda:8153':'千兆网卡 · Realtek'}[key]||p.product) :
-          p.state==='not attached'?'未连接':p.vid?key:p.state;
-        row.append(k,v);return row;
-      })));
       el('band').disabled=!!d.running;
       if(d.running && d.settings) for(const k of Object.keys(d.settings)) el(k).value=d.settings[k];
       text('samples',d.samples?d.samples+' 个采样点 · 声压 / Pa':'等待采集');

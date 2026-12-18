@@ -49,8 +49,24 @@ sudo udevadm control --reload-rules
 
 - SDK 1.1.119 位于 `~/.local/share/eai-teleop-studio/des-119`，可通过服务环境变量 `DES_SDK_ROOT` 覆盖。保留 `libmicArrSDK/<架构>-linux-gnu`、`libmicArrSDK_dependency/<架构>-linux-gnu` 和 `micArrSDKDemo/pdmodel`。动态库仅注入采集子进程。
 - 若显示 0 台，检查供电、USB 数据链路、`lsusb` 插拔变化和设备访问权限。当前双串口 FTDI 用于双手。USB 未枚举时，仅凭 SDK 版本无法验证声纹模块。
-- 页面显示扩展坞的系统逻辑口。当前 3-4 的 1 口为 FTDI 双串口，4 口为雷达的 Realtek 网卡。若 2、3 口仍显示未连接，先使用可传输数据的 USB 线直连盒子做对照，避免卸载双手的串口驱动。
 - 首次现场测试要核实实际通道、帧连续性和声源方位，再用已知测试源核对 PRPD 和分类。当前未实测局放检测效果。
+
+### H2 上的 DES-F140 USB 兼容配置
+
+本机的 DES-F140 连接后，USB Hub 下同时出现声成像阵列（0483:5740，Acoustic imager）和配套相机（1bcf:28c4）。SDK 通过 ttyACM 串口访问阵列，通过原始 USB 节点访问相机。仅授予 video 组权限不足以打开该相机。脚本中的规则仅匹配实测的设备描述，服务使用 robot 组。插拔前先停止采集。
+
+Linux x86_64 上，厂商 1.1.119 在读取 ttyACM 接口描述后会误读根目录下的 /product，导致系统已发现阵列而 SDK 返回 0 台。以下可选配置仅在声纹子进程中将这次读取指向相同 ttyACM 的真实 USB 产品属性。不会创建 /product，不修改 SDK、设备标识或双手驱动。厂商新版若已修复，省略此兼容库并在新目录部署 SDK。
+
+在项目根目录用 robot 账户安装。先核对设备和服务组，再安装规则并重新接入声纹模块。
+
+```bash
+sdk_dir="${DES_SDK_ROOT:-$HOME/.local/share/eai-teleop-studio/des-119}"
+cc -std=c11 -shared -fPIC -O2 -Wall -Wextra -Werror -Wl,-z,relro,-z,now scripts/des119_product.c -o "$sdk_dir/libmicArrSDK/x86_64-linux-gnu/libh2_des119_product.so"
+sudo install -m 0644 scripts/99-h2-des.rules /etc/udev/rules.d/99-h2-des.rules
+sudo udevadm control --reload-rules
+```
+
+点击「开始采集」后，应看到 1 台模块、140 通道、200 kHz，帧号持续增加，声场叠加可见光画面。若系统日志中同一 Hub 和两个子设备同时消失，先排查连接、供电及现场插拔，再重新开始采集。真实局放识别需另用已知工况验证。
 
 ## 瞻云 K8T-V3
 

@@ -71,7 +71,7 @@
 }
 
 #pairStatus.pair-pending {color:#935600}
-#ix-ports,#ix-options fieldset{margin:12px 0}
+#ix-options fieldset{margin:12px 0}
 #lc-map{display:block;width:calc(100% - var(--ix-pad) * 2);margin:0 var(--ix-pad);height:clamp(365px,55vh,750px);border-radius:10px;background:#111a2c;cursor:crosshair}
 #lc-legend{height:6px;border-radius:6px;background:linear-gradient(90deg,#6489ff,#4ce1ed,#76ebac,#f9df71,#fb8871);margin:9px 0}
 #lc-axes dd{font-family:monospace;font-size:12px}

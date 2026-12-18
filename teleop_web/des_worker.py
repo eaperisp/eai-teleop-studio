@@ -11,6 +11,17 @@ import signal
 import sys
 import time
 
+# Only this short-lived worker needs the optional H2 SDK 1.1.119 path fix.
+# The parent service, hands and other cameras keep their normal libraries.
+if __name__ == "__main__" and os.environ.get("DES_SDK_ROOT"):
+    compat = Path(os.environ["DES_SDK_ROOT"], "libmicArrSDK", "x86_64-linux-gnu",
+                  "libh2_des119_product.so")
+    preload = os.environ.get("LD_PRELOAD", "").split()
+    if (sys.platform == "linux" and os.uname().machine == "x86_64" and compat.is_file()
+            and not any(c.isspace() or c == ":" for c in str(compat)) and str(compat) not in preload):
+        env = dict(os.environ, LD_PRELOAD=" ".join([str(compat), *preload]))
+        os.execve(sys.executable, [sys.executable, *sys.argv], env)
+
 import cv2
 import numpy as np
 
@@ -117,8 +128,26 @@ def read_frame(d):
 
 def check(call, *args):
     rc = call(*args)
+    if rc == -105:
+        raise RuntimeError("声纹硬件读取失败（-105）。请检查 USB 连接，重新接入后点击开始采集。")
     if rc:
         raise RuntimeError(f"{call.__name__} 返回 {rc}")
+
+
+def check_acm_access(count, root=Path("/sys/class/tty")):
+    """Distinguish Linux USB presence from the SDK scan and serial permissions."""
+    for tty in root.glob("ttyACM[0-9]*"):
+        parent = tty / "device" / ".."
+        try:
+            if (parent / "product").read_text().strip() != "Acoustic imager":
+                continue
+        except OSError:
+            continue
+        dev = Path("/dev") / tty.name
+        if not os.access(dev, os.R_OK | os.W_OK):
+            raise RuntimeError(f"系统已发现声纹模块，但无权读写 {dev}。请检查 DES 串口权限。")
+        if count == 0:
+            raise RuntimeError(f"系统已发现 {dev}，SDK 枚举为 0。请检查 SDK 版本和 USB 产品路径兼容配置。")
 
 
 def run(settings, emit, stopping):
@@ -132,6 +161,7 @@ def run(settings, emit, stopping):
         emit(dict(sdk=identity["sdk"]))
         raise RuntimeError(f"USB 枚举失败，SDK 返回 {count}，请检查驱动与访问权限。")
     emit(identity)
+    check_acm_access(count)
     if count == 0:
         raise RuntimeError("未检测到声纹模块。请检查模块供电、USB 数据线及访问权限，然后重新采集。")
     if count > 1:
