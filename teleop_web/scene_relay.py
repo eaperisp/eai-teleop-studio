@@ -27,6 +27,7 @@ class CameraTrack(MediaStreamTrack):
         self.decoder = av.CodecContext.create("mjpeg", "r")
         self.sub = zmq.asyncio.Context.instance().socket(zmq.SUB)
         self.sub.linger = 0
+        self.sub.setsockopt(zmq.RCVTIMEO, 3000)
         self.sub.setsockopt(zmq.CONFLATE, 1)
         self.sub.setsockopt(zmq.SUBSCRIBE, b"")
         self.sub.connect(f"tcp://{LOOPBACK}:{port}")
@@ -41,10 +42,10 @@ class CameraTrack(MediaStreamTrack):
             raise MediaStreamError
         try:
             # Pull only when the sender is ready. The SUB socket discards older frames.
-            data = await asyncio.wait_for(self.sub.recv(), timeout=3)
+            data = await self.sub.recv()
             stamp = time.monotonic_ns() - self.started
             frame = await asyncio.to_thread(self.decode, data)
-        except (asyncio.TimeoutError, zmq.ZMQError, ValueError, av.error.FFmpegError) as exc:
+        except (zmq.ZMQError, ValueError, av.error.FFmpegError) as exc:
             self.stop()
             raise MediaStreamError from exc
         frame.pts = stamp * 90000 // 1_000_000_000
@@ -67,9 +68,11 @@ def camera_port(name):
 
 class Relay:
     def __init__(self):
-        self.peers = set()
+        self.peers = {}
 
     async def close(self, app):
+        for track in tuple(self.peers.values()):
+            track.stop()
         await asyncio.gather(*(pc.close() for pc in tuple(self.peers)))
 
     async def offer(self, request):
@@ -86,11 +89,11 @@ class Relay:
         if len(self.peers) >= 12:
             raise web.HTTPServiceUnavailable()
 
+        track = CameraTrack(port)
         pc = RTCPeerConnection(RTCConfiguration(iceServers=[]))
-        self.peers.add(pc)
+        self.peers[pc] = track
         loop = asyncio.get_running_loop()
         deadline = loop.call_later(18, lambda: asyncio.create_task(pc.close()))
-        track = CameraTrack(port)
 
         @pc.on("connectionstatechange")
         async def state_changed():
@@ -100,7 +103,7 @@ class Relay:
                 deadline.cancel()
             if pc.connectionState == "closed":
                 track.stop()
-                self.peers.discard(pc)
+                self.peers.pop(pc, None)
 
         try:
             sender = pc.addTransceiver(track, direction="sendonly")
