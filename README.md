@@ -61,6 +61,8 @@ cd eai-teleop-studio
 
 ## H2 盒子初始化
 
+Revo 2 双手、K8T-V3 云台、DES-F140 声纹和 Livox 雷达的页面入口、设备依赖和接口见 [H2 巡检调试与重装验收](docs/h2-inspection.md)。声纹采集还需要另行安装厂家 SDK。
+
 新盒子或重装系统后，在首次列出相机前运行一次。脚本会把 `robot` 追加到 `video` 组，保留原有用户组，并关闭 NetworkManager 的 Wi-Fi 省电。重复执行不会重置相机或重启网络。
 
 ```bash

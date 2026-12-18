@@ -2,6 +2,26 @@
 
 在机器人上使用 `xr-teleop-web.service` 提供的控制台，端口为 18099。只在可信的调试网络内访问，操作前确认没有第二位操作者。页面和 HTTP API 共用同一组设备连接。
 
+## 重装验收
+
+按 [部署说明](../README.md) 克隆 `feature/h2` 并安装 `teleop` 环境。在项目根目录运行以下检查。最后一条命令只启动本机测试服务并使用模拟设备，不连接真实串口。
+
+```bash
+git branch --show-current
+git rev-parse HEAD
+git ls-remote --heads origin refs/heads/feature/h2
+python -B -m unittest teleop_web.test_inspection teleop_web.test_h2_console
+```
+
+新克隆的 HEAD 应与远端输出的提交号相同。重装前还应运行 `git status --short --untracked-files=all`，检查已修改和新增的源码。把设备配置和厂家 SDK 分开备份。尤其要保存本机的 `teleop/teleimager/cam_config_server.yaml`，不要用其他盒子的相机序列号覆盖它。
+
+确认双手使用下述 FTDI 转接器，且服务用户属于 `robot` 组后，可用仓库里的规则恢复权限。先检查现有规则，保留本机定制项。新规则在设备重新接入时生效。
+
+```bash
+sudo install -m 0644 scripts/99-h2-revo.rules /etc/udev/rules.d/99-h2-revo.rules
+sudo udevadm control --reload-rules
+```
+
 ## Revo 2 双手
 
 进入 [灵巧手调试助手](http://192.168.40.145:18099/#handDebug)，点击「连接 Revo 2 双手」。连接、读取和切换左右手均不发送姿态。页面约每 400 ms 请求一次反馈。百分比来自指位寄存器归一化，0% 为张开，100% 为闭合。三维预览展示选中手的目标姿态，首次需要下载模型。

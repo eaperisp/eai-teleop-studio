@@ -317,7 +317,7 @@ class ValidationTests(unittest.TestCase):
             manager.save_device({
                 "name": "H2", "arm": "H2", "ee": "none",
                 "input_mode": "controller", "img_server_ip": "192.168.123.5",
-                "network_interface": "eth0",
+                "network_interface": "lo",
             })
             state = manager.create_task({
                 "name": "arm_test", "instruction": "Test arm control", "description": "机械臂测试", "target_episodes": 1,
@@ -345,7 +345,7 @@ class ValidationTests(unittest.TestCase):
             manager.save_device({
                 "name": "H2", "arm": "H2", "left_ee": "motor", "right_ee": "rubber",
                 "input_mode": "controller", "img_server_ip": "192.168.123.5",
-                "network_interface": "eth0", "data_dir": str(root / "data"),
+                "network_interface": "lo", "data_dir": str(root / "data"),
             })
             state = manager.create_task({
                 "name": "motor_capture", "instruction": "Control the motor with PICO buttons",
