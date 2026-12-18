@@ -38,7 +38,7 @@ import json
 import errno
 import traceback
 from aiohttp import web
-from aiortc import RTCPeerConnection, RTCSessionDescription, MediaStreamTrack
+from aiortc import RTCConfiguration, RTCPeerConnection, RTCSessionDescription, MediaStreamTrack
 from aiortc.rtcrtpsender import RTCRtpSender
 from aiortc.contrib.media import MediaRelay
 from aiortc.codecs import h264, vpx
@@ -408,6 +408,35 @@ class BGRArrayVideoStreamTrack(MediaStreamTrack):
         self._queue.put_nowait(video_frame)
 
 
+class GridPreviewTrack(MediaStreamTrack):
+    """Scale a single viewer's unbuffered relay without touching the original feed."""
+    kind = "video"
+
+    def __init__(self, source):
+        super().__init__()
+        self.source = source
+        self.next_frame = 0.0
+        self.scaler = av.video.reformatter.VideoReformatter()
+
+    async def recv(self):
+        # Wait before pulling from the relay. It replaces frames while we wait.
+        wait = self.next_frame - time.monotonic()
+        if wait > 0:
+            await asyncio.sleep(wait)
+        frame = await self.source.recv()
+        self.next_frame = time.monotonic() + 1 / 15
+        if frame.width <= 640:
+            return frame
+        height = max(2, round(frame.height * 320 / frame.width) * 2)
+        preview = self.scaler.reformat(frame, width=640, height=height, format="yuv420p")
+        preview.pts, preview.time_base = frame.pts, frame.time_base
+        return preview
+
+    def stop(self):
+        self.source.stop()
+        super().stop()
+
+
 class WebRTC_PublisherThread(threading.Thread):
     """
     Runs aiohttp + aiortc in a separate THREAD (not Process).
@@ -481,7 +510,11 @@ class WebRTC_PublisherThread(threading.Thread):
         agent = getattr(request, "headers", {}).get("User-Agent", "")
         if agent:
             params = _browser_offer(params, agent)
-        pc = RTCPeerConnection()
+        # The H2 LAN preview can connect directly without waiting for public STUN.
+        if params.get("preview") in ("grid", "single"):
+            pc = RTCPeerConnection(RTCConfiguration(iceServers=[]))
+        else:
+            pc = RTCPeerConnection()
         self._pcs.add(pc)
         started = asyncio.get_running_loop().time()
         logger_mp.info(f"[WebRTC] Offer on port {self._port} from {getattr(request, 'remote', 'unknown')}; mDNS={'.local' in params['sdp']}")
@@ -513,6 +546,8 @@ class WebRTC_PublisherThread(threading.Thread):
         if self._bgr_track and self._relay:
             try:
                 relayed_track = self._relay.subscribe(self._bgr_track, buffered=False)
+                if params.get("preview") == "grid":
+                    relayed_track = GridPreviewTrack(relayed_track)
                 transceiver = pc.addTransceiver(relayed_track, direction="sendonly")
                 capabilities = RTCRtpSender.getCapabilities("video")
                 pref = (params.get("codec") or self._codec_pref or "h264").lower()

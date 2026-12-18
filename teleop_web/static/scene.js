@@ -150,7 +150,7 @@
         try {
           await LiveVideo.receive(image, url, camera.codec, signal, stats => {
             if (!signal.aborted) update(card, 'WebRTC' + (stats.codec ? ' · ' + stats.codec : ''), '', stats);
-          });
+          }, card.preview);
         } catch (e) { error = e; }
       }
       if (!signal.aborted && camera.zmq_port) {
@@ -163,12 +163,12 @@
     }
   }
 
-  function createCard(camera, key) {
+  function createCard(camera, key, preview) {
     const el = q('#scene-feed-template').content.firstElementChild.cloneNode(true);
     const image = el.querySelector('img');
     image.alt = label(camera) + '现场画面';
     const metrics = Object.fromEntries([...el.querySelectorAll('[data-metric]')].map(x => [x.dataset.metric, x]));
-    const card = {el, camera, key, metrics, image, controller: new AbortController()};
+    const card = {el, camera, key, preview, metrics, image, controller: new AbortController()};
     const name = el.querySelector('.scene-name');
     name.textContent = label(camera);
     name.title = '切换至单路预览';
@@ -222,10 +222,11 @@
     const active = all ? cameras : cameras.filter(c => c.name === selected);
     for (const name of cards.keys()) if (!active.some(c => c.name === name)) removeCard(name);
     q('#scene-camera').classList.toggle('many', active.length > 2);
+    const preview = all ? 'grid' : 'single';
     active.forEach((camera, i) => {
-      const key = JSON.stringify(camera);
+      const key = JSON.stringify([camera, preview]);
       if (cards.has(camera.name) && cards.get(camera.name).key !== key) removeCard(camera.name);
-      if (!cards.has(camera.name)) createCard(camera, key);
+      if (!cards.has(camera.name)) createCard(camera, key, preview);
       cards.get(camera.name).el.style.order = i;
     });
     if (!all) showParams(active[0], cards.get(selected).stats);

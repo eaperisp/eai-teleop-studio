@@ -136,8 +136,12 @@ class SceneHttpTests(unittest.TestCase):
             self.assertEqual(post("head_camera", type="offer", sdp="v=0\r\n...", port=12345), answer)
             self.assertEqual(proxy.call_args.args[:2], (60001, "/offer"))
             self.assertNotIn("port", proxy.call_args.args[2])
+            self.assertEqual(proxy.call_args.args[2]["preview"], "single")
+            self.assertEqual(post("head_camera", type="offer", sdp="v=0", preview="grid"), answer)
+            self.assertEqual(proxy.call_args.args[2]["preview"], "grid")
+            proxy.reset_mock()
             for name, kind, code in (("other", "offer", 502), ("head_camera", "answer", 400)):
                 with self.assertRaises(HTTPError) as raised:
                     post(name, type=kind, sdp="v=0")
                 self.assertEqual(raised.exception.code, code)
-            proxy.assert_called_once()
+            proxy.assert_not_called()

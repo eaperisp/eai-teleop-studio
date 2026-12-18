@@ -197,7 +197,10 @@ class Scene:
         if codec not in ("h264", "vp8"):
             raise ValueError("不支持的视频编码")
         port = self.stream_port(name, "webrtc")
-        answer = self._request(port, "/offer", {"type": "offer", "sdp": sdp, "codec": codec}, agent)
+        preview = "grid" if payload.get("preview") == "grid" else "single"
+        answer = self._request(port, "/offer", {
+            "type": "offer", "sdp": sdp, "codec": codec, "preview": preview,
+        }, agent)
         if answer.get("type") != "answer" or not isinstance(answer.get("sdp"), str):
             raise SceneUnavailable("未收到有效的视频协商响应")
         return {"type": "answer", "sdp": answer["sdp"]}

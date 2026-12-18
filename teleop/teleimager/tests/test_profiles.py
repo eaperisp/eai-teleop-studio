@@ -35,6 +35,25 @@ def ports(count):
             sock.close()
 
 
+class PreviewTests(unittest.IsolatedAsyncioTestCase):
+    async def test_grid_preserves_clock_and_original_frame(self):
+        source = server.BGRArrayVideoStreamTrack()
+        source.push_frame(np.zeros((1080, 1920, 3), np.uint8))
+        original = await source.recv()
+        source._queue.put_nowait(original)
+        track = server.GridPreviewTrack(source)
+        preview = await asyncio.wait_for(track.recv(), 1)
+        self.assertEqual((preview.width, preview.height), (640, 360))
+        self.assertEqual((preview.pts, preview.time_base), (original.pts, original.time_base))
+        self.assertEqual((original.width, original.height), (1920, 1080))
+        source.push_frame(np.zeros((120, 160, 3), np.uint8))
+        source.push_frame(np.zeros((240, 320, 3), np.uint8))
+        small = await asyncio.wait_for(track.recv(), 1)
+        self.assertEqual((small.width, small.height), (320, 240))
+        track.stop()
+        self.assertEqual(source.readyState, "ended")
+
+
 class ProfileTests(unittest.TestCase):
     def test_layout_and_serial_numbers(self):
         self.assertEqual(config("g1")["head_camera"]["image_shape"], [480, 1280])
