@@ -10,11 +10,14 @@ import re
 import sys
 import threading
 import time
+from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 from teleop.robot_control.devices.base import HandSide, validate_side
 
 from .sdk import HAND_DOF
+from .serial_rtu import SerialRTU
 
 
 def _invoke(function: Any, *args: Any, **kwargs: Any) -> Any:
@@ -28,6 +31,137 @@ def _invoke(function: Any, *args: Any, **kwargs: Any) -> Any:
 def _normalize_port(value: Any) -> str:
     port = str(value or "").strip()
     return port.upper() if re.fullmatch(r"COM\d+", port, re.IGNORECASE) else port
+
+
+_SERIAL_RTU_USB_IDS = {
+    ("0403", "6010"),  # FTDI FT2232H used by the BrainCo 485.0/485.1 box
+    ("1a86", "7523"),  # CH340 adapters used by earlier installations
+}
+
+
+def _linux_usb_id(port: str) -> tuple[str, str] | None:
+    """Return the USB VID/PID that owns a Linux tty, including symlink paths."""
+
+    if not sys.platform.startswith("linux"):
+        return None
+    try:
+        device = (Path("/sys/class/tty") / Path(port).resolve().name / "device").resolve()
+        for parent in (device, *device.parents):
+            vendor = parent / "idVendor"
+            product = parent / "idProduct"
+            if vendor.is_file() and product.is_file():
+                return vendor.read_text().strip().lower(), product.read_text().strip().lower()
+    except OSError:
+        pass
+    return None
+
+
+def _uses_serial_rtu(port: str) -> bool:
+    return _linux_usb_id(port) in _SERIAL_RTU_USB_IDS
+
+
+def _decode_ascii_registers(registers: list[int]) -> str:
+    raw = b"".join(int(value).to_bytes(2, "big") for value in registers)
+    return raw.split(b"\0", 1)[0].decode("ascii", errors="replace").strip()
+
+
+class _SerialRevo2Client:
+    """CRC-complete Revo2 RTU client for Linux USB/RS485 adapters.
+
+    The vendor SDK's receiver can return before a complete FTDI/CH340 frame has
+    arrived and leave the remaining bytes for the next request.  This client
+    reads and validates complete frames.  It also reads identity through raw,
+    documented Revo2 registers, so entering compatibility mode does not depend
+    on a successful (and potentially frame-desynchronising) SDK transaction.
+    """
+
+    def __init__(self, port: str, slave_id: int, side: HandSide, library: Any) -> None:
+        self._registers = library.RegAddrRevo2
+        self._library = library
+        self._serial = SerialRTU(port)
+        try:
+            unit_mode = self._serial.read_holding_registers(
+                slave_id, int(self._registers.UnitMode), 1
+            )
+            if unit_mode != [0]:
+                raise RuntimeError(
+                    "直接串口模式要求设备使用归一化单位，请先检查灵巧手单位配置"
+                )
+            self._device_info = self._read_device_info(slave_id, side)
+        except Exception:
+            self.close()
+            raise
+
+    def _read_device_info(self, slave_id: int, expected_side: HandSide) -> Any:
+        sku_value = self._serial.read_holding_registers(
+            slave_id, int(self._registers.SkuType), 1
+        )[0]
+        try:
+            sku = self._library.SkuType(sku_value)
+        except Exception as exc:
+            raise RuntimeError(f"设备返回未知 SKU 类型 {sku_value}") from exc
+
+        sku_name = str(sku)
+        if sku_name.endswith("Left"):
+            actual_side: HandSide = "left"
+        elif sku_name.endswith("Right"):
+            actual_side = "right"
+        else:
+            raise RuntimeError(f"无法从设备 SKU 判断左右手: {sku_name}")
+        if actual_side != expected_side:
+            raise RuntimeError(
+                f"串口设备为 {actual_side} 手，但当前配置要求 {expected_side} 手"
+            )
+
+        firmware = _decode_ascii_registers(
+            self._serial.read_input_registers(
+                slave_id, int(self._registers.GetFwVersion), 3
+            )
+        )
+        serial_number = _decode_ascii_registers(
+            self._serial.read_input_registers(slave_id, int(self._registers.GetSn), 10)
+        )
+        if not firmware or not serial_number:
+            raise RuntimeError("设备身份寄存器返回空的序列号或固件版本")
+        return SimpleNamespace(
+            serial_number=serial_number,
+            firmware_version=firmware,
+            # The raw registers establish that this is a Revo2 device, but do
+            # not safely distinguish Basic from the optional touch variants.
+            hardware_type="Revo2",
+            hand_type=f"HandType.{actual_side.title()}",
+            sku_type=sku_name,
+        )
+
+    def get_device_info(self, _slave_id: int) -> Any:
+        return self._device_info
+
+    def get_motor_status(self, slave_id: int) -> Any:
+        positions = self._serial.read_input_registers(
+            slave_id, int(self._registers.GetNowPosition), HAND_DOF
+        )
+        return SimpleNamespace(positions=positions)
+
+    def set_finger_positions_and_durations(
+        self, slave_id: int, positions: list[int], durations: list[int]
+    ) -> None:
+        if len(positions) != HAND_DOF or len(durations) != HAND_DOF:
+            raise ValueError("设备指令必须包含完整的 6 路位置和时间")
+        # Revo2 wire format is p0,t0,p1,t1,...,p5,t5.
+        values = [value for pair in zip(positions, durations) for value in pair]
+        self._serial.write_registers(
+            slave_id, int(self._registers.PositionWithDuration), values
+        )
+
+    def set_finger_speeds(self, slave_id: int, speeds: list[int]) -> None:
+        if len(speeds) != HAND_DOF:
+            raise ValueError("设备指令必须包含完整的 6 路速度")
+        self._serial.write_registers(
+            slave_id, int(self._registers.Speed), [speed & 0xFFFF for speed in speeds]
+        )
+
+    def close(self) -> None:
+        self._serial.close()
 
 
 class BraincoModbusTransport:
@@ -90,7 +224,15 @@ class BraincoModbusTransport:
             for candidate in candidates:
                 client = None
                 try:
-                    client = _invoke(self._open_modbus, port_name=candidate, baudrate=baud)
+                    if _uses_serial_rtu(candidate):
+                        # Do not open the vendor SDK first on FTDI/CH340.  A
+                        # failed identity read leaves bytes in its receive
+                        # buffer and corrupts the following motor-state frame.
+                        client = _SerialRevo2Client(
+                            candidate, self.slave_id, self.side, self._library
+                        )
+                    else:
+                        client = _invoke(self._open_modbus, port_name=candidate, baudrate=baud)
                     info = _invoke(client.get_device_info, self.slave_id)
                     motor_status = _invoke(client.get_motor_status, self.slave_id)
                     positions = self._raw_positions(motor_status)
@@ -105,6 +247,7 @@ class BraincoModbusTransport:
                         "firmware_version": str(getattr(info, "firmware_version", "")),
                         "hardware_type": str(getattr(info, "hardware_type", "")),
                         "hand_type": str(getattr(info, "hand_type", "")),
+                        "sku_type": str(getattr(info, "sku_type", "")),
                     }
                     self._connected = True
                     self._error = ""
@@ -206,7 +349,10 @@ class BraincoModbusTransport:
     def calibrate(self) -> dict[str, Any]:
         with self._lock:
             self._require_connected()
-            _invoke(self._client.calibrate_position, self.slave_id)
+            calibrate_position = getattr(self._client, "calibrate_position", None)
+            if not callable(calibrate_position):
+                raise RuntimeError("当前 Revo2 连接方式不支持位置校准")
+            _invoke(calibrate_position, self.slave_id)
             # Firmware passes through an intermediate idle phase before finalizing.
             time.sleep(5.0)
             stable = 0
@@ -357,6 +503,9 @@ class BraincoModbusTransport:
         if client is None:
             return
         try:
+            if isinstance(client, _SerialRevo2Client):
+                client.close()
+                return
             close = getattr(self._library, "modbus_close", None)
             if close is not None:
                 _invoke(close, client)

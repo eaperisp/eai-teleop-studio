@@ -150,10 +150,9 @@ class BraincoDDSTransport:
 
         for side, subscriber in subscribers.items():
             try:
-                try:
-                    raw = subscriber.Read(timeout)
-                except TypeError:
-                    raw = subscriber.Read()
+                # CycloneDDS treats a zero timeout as an infinite wait.
+                # Never retry without a timeout: status must stay bounded.
+                raw = subscriber.Read(max(0.001, float(timeout)))
                 if raw is None or len(raw.states) < HAND_DOF:
                     continue
                 positions = tuple(

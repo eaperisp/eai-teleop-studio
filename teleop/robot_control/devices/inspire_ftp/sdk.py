@@ -107,10 +107,9 @@ class InspireHandSDK:
 
         self._require_side(side)
         subscriber = self._subscribers[side]
-        try:
-            state = subscriber.Read(timeout)
-        except TypeError:
-            state = subscriber.Read()
+        # CycloneDDS treats a zero timeout as an infinite wait.
+        # Never retry without a timeout: status must stay bounded.
+        state = subscriber.Read(max(0.001, float(timeout)))
         if state is None:
             return None
         return InspireHandState(side=side, angles=tuple(self._coerce_angles(state.angle_act)))

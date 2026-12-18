@@ -1670,13 +1670,13 @@ function handStatusForSide(live, side) {
 }
 function handFeedbackReady(status, jointCount) {
   const positions = status?.positions;
-  return Array.isArray(positions)
+  return status?.online !== false && Array.isArray(positions)
     && positions.length === jointCount
     && positions.every(value => Number.isFinite(Number(value)));
 }
 function seedHandTargetFromFeedback(live, side) {
   const status = handStatusForSide(live, side);
-  const actual = Array.isArray(status.positions) ? status.positions : null;
+  const actual = status.online !== false && Array.isArray(status.positions) ? status.positions : null;
   if (!live.connected || !actual) return actual;
   const seedKey = `${live.device_id || ''}:${live.connected_at || ''}:${side}`;
   if (handFeedbackSeedKey !== seedKey) {
@@ -1821,6 +1821,22 @@ function renderHandDebug() {
   ].map(([label, value]) => `<div><span>${escapeHtml(label)}</span><strong>${escapeHtml(value)}</strong></div>`).join('');
   const handStatus = handStatusForSide(live, side);
   const actual = seedHandTargetFromFeedback(live, side);
+  const controlReady = Boolean(live.connected && handStatus.online && Array.isArray(actual)
+    && actual.length === device.joints.length && actual.every(value => Number.isFinite(Number(value))));
+  $('[data-action="hand-connect"]').disabled = Boolean(live.connected);
+  $('[data-action="hand-disconnect"]').disabled = !live.connected;
+  $('[data-action="hand-command"]').disabled = !controlReady;
+  $('#handLiveToggle').disabled = !controlReady;
+  if (live.connected && !controlReady) {
+    $('#handDebugBadge').textContent = `通道已连接 · ${handSideLabel(side)}无实时反馈`;
+    $('#handDebugBadge').classList.remove('connected');
+  }
+  if (!controlReady && handDebugState.live) {
+    handDebugState.live = false;
+    $('#handLiveToggle').checked = false;
+    localStorage.setItem('teleop.handDebugState', JSON.stringify(handDebugState));
+  }
+
   const positions = handPositions(device);
   updateHandModelPreview(device, positions);
   $('#handJointPanel').innerHTML = (device.joints || []).map((joint, index) => {

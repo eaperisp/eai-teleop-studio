@@ -238,10 +238,9 @@ class InspireDFXHandSDK:
         return self._last_command[offset:offset + HAND_DOF]
 
     def _read_raw_state(self, timeout: float):
-        try:
-            return self._subscriber.Read(timeout)
-        except TypeError:
-            return self._subscriber.Read()
+        # CycloneDDS treats a zero timeout as an infinite wait.
+        # Never retry without a timeout: status must stay bounded.
+        return self._subscriber.Read(max(0.001, float(timeout)))
 
     @staticmethod
     def _motor_lost(motor_state: object) -> int:
