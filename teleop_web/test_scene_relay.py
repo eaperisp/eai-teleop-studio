@@ -47,6 +47,7 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
                 track.stop()
             self.assertTrue(track.sub.closed)
 
+    @patch.object(relay.codecs, "H264Encoder", relay.PreviewEncoder)
     async def test_h264_offer_reads_configured_jpeg_only(self):
         with zmq.asyncio.Context.instance().socket(zmq.PUB) as pub:
             port = pub.bind_to_random_port("tcp://127.0.0.1")

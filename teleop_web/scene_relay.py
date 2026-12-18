@@ -10,12 +10,38 @@ import av
 import zmq
 import zmq.asyncio
 from aiohttp import web
-from aiortc import MediaStreamTrack, RTCConfiguration, RTCPeerConnection, RTCRtpSender, RTCSessionDescription
+from aiortc import MediaStreamTrack, RTCConfiguration, RTCPeerConnection, RTCRtpSender, RTCSessionDescription, codecs
 from aiortc.mediastreams import MediaStreamError
 
 from .scene import LOOPBACK, RELAY_PORT, SceneUnavailable, _config, sources
 
 LOG = logging.getLogger(__name__)
+
+
+class PreviewEncoder(codecs.H264Encoder):
+    """Bound x264 concurrency and keyframe bursts when several cameras are visible."""
+
+    def _encode_frame(self, frame, force_keyframe):
+        rate = self.target_bitrate
+        if (not self.codec or self.codec.width != frame.width or self.codec.height != frame.height
+                or abs(rate - self.codec.bit_rate) > self.codec.bit_rate * .1):
+            encoder = av.CodecContext.create("libx264", "w")
+            encoder.width, encoder.height = frame.width, frame.height
+            encoder.pix_fmt = "yuv420p"
+            encoder.bit_rate = rate
+            encoder.thread_count = 2
+            encoder.framerate = fractions.Fraction(30, 1)
+            encoder.time_base = frame.time_base
+            encoder.profile = "Baseline"
+            encoder.options = {
+                "preset": "veryfast", "tune": "zerolatency",
+                "maxrate": str(rate), "bufsize": str(rate // 3),
+                "g": "60",
+            }
+            self.codec = encoder
+            force_keyframe = True
+        # Keep aiortc's packetization, RTCP bitrate feedback and keyframe handling.
+        yield from super()._encode_frame(frame, force_keyframe)
 
 
 class CameraTrack(MediaStreamTrack):
@@ -25,6 +51,7 @@ class CameraTrack(MediaStreamTrack):
     def __init__(self, port):
         super().__init__()
         self.decoder = av.CodecContext.create("mjpeg", "r")
+        self.decoder.thread_count = 1
         self.sub = zmq.asyncio.Context.instance().socket(zmq.SUB)
         self.sub.linger = 0
         self.sub.setsockopt(zmq.RCVTIMEO, 3000)
@@ -157,4 +184,7 @@ def make_app():
 
 
 if __name__ == "__main__":
+    # aiortc's encoder factory has no per-peer options. This process is dedicated
+    # to previews, so this does not affect the camera or the recording services.
+    codecs.H264Encoder = PreviewEncoder
     web.run_app(make_app(), host=LOOPBACK, port=RELAY_PORT, access_log=None, shutdown_timeout=3)
