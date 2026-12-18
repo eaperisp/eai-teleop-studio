@@ -32,27 +32,50 @@ class CameraTrack(MediaStreamTrack):
         self.sub.setsockopt(zmq.SUBSCRIBE, b"")
         self.sub.connect(f"tcp://{LOOPBACK}:{port}")
         self.started = time.monotonic_ns()
+        self.latest = None
+        self.available = asyncio.Event()
+        self.reader = asyncio.create_task(self._read())
+
+    async def _read(self):
+        # Keep draining the socket even if the encoder is blocked. In particular,
+        # pending libzmq notifications must not leave a previously readable frame
+        # at the front when a stalled viewer resumes.
+        try:
+            while self.readyState == "live":
+                data = await self.sub.recv()
+                self.latest = (time.monotonic_ns(), data)
+                self.available.set()
+        except zmq.ZMQError:
+            self.stop()
 
     def decode(self, data):
         frame, = self.decoder.decode(av.Packet(data))
         return frame.reformat(format="yuv420p")
 
     async def recv(self):
-        if self.readyState != "live":
-            raise MediaStreamError
         try:
-            # Pull only when the sender is ready. The SUB socket discards older frames.
-            data = await self.sub.recv()
-            stamp = time.monotonic_ns() - self.started
+            while True:
+                await self.available.wait()
+                if self.readyState != "live":
+                    raise MediaStreamError
+                self.available.clear()
+                stamp, data = self.latest
+                if time.monotonic_ns() - stamp < 200_000_000:
+                    break
             frame = await asyncio.to_thread(self.decode, data)
-        except (zmq.ZMQError, ValueError, av.error.FFmpegError) as exc:
+        except (ValueError, av.error.FFmpegError) as exc:
             self.stop()
             raise MediaStreamError from exc
-        frame.pts = stamp * 90000 // 1_000_000_000
+        frame.pts = (stamp - self.started) * 90000 // 1_000_000_000
         frame.time_base = fractions.Fraction(1, 90000)
         return frame
 
     def stop(self):
+        if self.readyState == "ended":
+            return
+        self.reader.cancel()
+        self.latest = None
+        self.available.set()
         if not self.sub.closed:
             self.sub.close()
         super().stop()

@@ -26,13 +26,19 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
                 # Warm the subscription before testing a consumer that stalls.
                 for _ in range(20):
                     await pub.send(dark)
-                    if await track.sub.poll(50):
+                    await asyncio.sleep(.04)
+                    if track.available.is_set():
                         break
                 first = await track.recv()
                 for _ in range(4):
                     await pub.send(dark)
                 await pub.send(light)
-                await asyncio.sleep(.1)
+                # Wait for actual delivery without consuming the track. A slow
+                # sender must skip every dark frame queued during this pause.
+                for _ in range(40):
+                    if track.latest and track.latest[1] == light:
+                        break
+                    await asyncio.sleep(.01)
                 latest = await track.recv()
                 self.assertEqual((latest.width, latest.height), (1920, 1080))
                 self.assertGreater(latest.pts, first.pts)
