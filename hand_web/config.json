@@ -47,7 +47,7 @@
     "brainco_revo2": {
       "default_transport": "modbus",
       "modbus": {
-        "port": "/dev/serial/by-id/usb-FTDI_Dual_RS232-HS-if01-port0",
+        "port": "/dev/serial/by-id/usb-FTDI_Dual_RS232-HS-if00-port0",
         "slave_id": 126,
         "side": "left"
       },

@@ -9,6 +9,7 @@
   <link rel="stylesheet" href="/device.css?v=20260713-device-clean">
   <link rel="stylesheet" href="/motor-telemetry.css">
   <link rel="stylesheet" href="/camera-manager.css?v=20261218">
+  <link rel="stylesheet" href="/inspection.css">
   <link rel="stylesheet" href="/h2.css?v=h2-relay">
 </head>
 <body>
@@ -26,6 +27,7 @@
       <a class="nav-item" id="dex1Link" target="_blank" rel="noopener" title="Dex1 夹爪控制"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round"><path d="M8 3H5v10l4 4h6l4-4V3h-3M5 9h3m8 0h3M9 17v4h6v-4"/></svg>Dex1 夹爪控制<span aria-hidden="true">↗</span></a>
       <button type="button" class="nav-item" data-view="handDebug" title="灵巧手调试助手"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round"><path d="M8 12V5a1.5 1.5 0 0 1 3 0v5-7a1.5 1.5 0 0 1 3 0v7-5a1.5 1.5 0 0 1 3 0v6-3a1.5 1.5 0 0 1 3 0v7a7 7 0 0 1-7 7c-3 0-5-1-7-4l-3-5c-1-2 1-3 3-2l2 2z"/></svg>灵巧手调试助手</button>
       <button type="button" class="nav-item" data-view="cameraManager" title="H2 相机管理"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round"><rect x="3" y="6" width="13" height="12" rx="2"/><path d="m16 10 5-3v10l-5-3"/></svg>H2 相机管理</button>
+      <button type="button" class="nav-item" data-view="inspection" title="声纹与云台"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M2 11v2m4-6v10m4-14v18m4-15v12m4-9v6m4-4v2"/></svg>声纹与云台</button>
       <div class="h2-group">数据管理</div>
       <button type="button" class="nav-item" data-view="tasks" title="数据采集"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3" fill="currentColor"/></svg>数据采集</button>
       <button type="button" class="nav-item" data-view="dataList" title="数据列表"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round"><path d="M8 6h13M8 12h13M8 18h13M3 6h.8M3 12h.8M3 18h.8"/></svg>数据列表</button>
@@ -247,7 +249,12 @@
     <section id="handDebugView" class="view">
       <div class="page-title">
         <div><h1>灵巧手调试助手</h1><p>连接灵巧手，手动调试关节位置、执行姿态和停止动作</p></div>
+        <button type="button" class="primary" id="pairConnect">连接 Revo 2 双手</button>
       </div>
+      <section id="pairFeedback" class="training-panel" aria-label="Revo 2 双手实时反馈" hidden>
+        <div class="pair-title"><strong>双手实时反馈</strong><span id="pairStatus" role="status"></span></div>
+        <div class="pair-grid" id="pairRows"></div>
+      </section>
       <section class="training-panel" style="margin-bottom:16px;padding:18px 22px">
         <label class="hand-live-switch"><input id="handTwistModeToggle" type="checkbox" role="switch"><i></i><span>拧开关模式</span></label>
         <div style="margin-top:12px"><button id="handTwistCalibrate" class="action blue" type="button">位置校准</button><span style="margin-left:12px">重启后手指不动或未到位时使用；请先退出遥操、清空手指周围。</span></div>
@@ -312,7 +319,7 @@
                 <div id="handSpecPanel" class="motor-spec-panel"></div>
               </section>
               <section class="training-panel hand-preview-panel">
-                <div class="training-panel-head"><div><span class="hand-section-index">04</span><h2>姿态预览</h2></div><span id="handPreviewSide" class="hand-preview-side">右手</span></div>
+                <div class="training-panel-head"><div><span class="hand-section-index">04</span><h2>姿态预览</h2></div><button type="button" class="hand-text-button" id="loadPairModel" hidden>加载三维模型</button><span id="handPreviewSide" class="hand-preview-side">右手</span></div>
                 <div id="handPreviewStage" class="hand-preview-stage" aria-label="当前手指位置三维预览">
                   <div id="handPreviewState" class="hand-preview-state">模型加载中</div>
                 </div>
@@ -340,6 +347,7 @@
       </dialog>
     </section>
 
+    <section id="inspectionView" class="view" aria-label="巡检设备调试"></section>
     <section id="cameraManagerView" class="view">
       <div class="page-title">
         <div><h1>H2 相机管理</h1><p>扫描相机、分配角色并生成 <code id="camConfigPath">teleop/teleimager/cam_config_server.yaml</code>。开启 ZMQ 的彩色流按配置顺序录制为 color_0..N，深度不录制。G1 和 G1-D 请使用 Teleimager 的相机预览与设置。</p></div>
@@ -599,7 +607,8 @@
   </div>
 
   <script src="/hand-preview.js?v=20260831-integrated-preview-2" defer></script>
-  <script src="/app.js?v=h2-scene" defer></script>
+  <script src="/app.js?v=h2-inspection" defer></script>
+  <script src="/inspection.js" defer></script>
   <script src="/motor-telemetry.js" defer></script>
   <script src="/camera-manager.js?v=20261218" defer></script>
   <script src="/live-video.js?v=h2-relay" defer></script>

@@ -72,6 +72,8 @@ let activeMotorHoldCommand = '';
 let motorHoldPointerId = null;
 let handDebugState = JSON.parse(localStorage.getItem('teleop.handDebugState') || '{}');
 let handDebugLogs = JSON.parse(localStorage.getItem('teleop.handDebugLogs') || '[]');
+// Real-time sending must be armed in this browser session, never restored from storage.
+handDebugState.live = false;
 let handLiveTimer = null;
 let handModelPreview = null;
 let handDebugPoses = [];
@@ -1608,6 +1610,7 @@ function handConnectionOptions() {
   return result;
 }
 function deriveHandSides(options = handConnectionOptions(), transport = selectedHandTransport()) {
+  if (transport?.id === 'h2_pair') return ['left', 'right'];
   if (transport?.id === 'modbus') return [options.side || 'right'];
   if (options.sides === 'both') return ['left', 'right'];
   return [options.sides || 'right'];
@@ -1633,6 +1636,32 @@ function renderHandConnectionFields(device = selectedHandDevice(), transport = s
     return `<label><span>${escapeHtml(field.label)}</span><input ${attrs}></label>`;
   }).join('');
 }
+// The URDF loader requests every mesh at once. Prime the browser cache one
+// mesh at a time so that serial feedback and stop requests do not queue behind it.
+let handPreviewLoad = null;
+let pairModelEnabled = false;
+$('#loadPairModel').addEventListener('click', () => {
+  pairModelEnabled = !pairModelEnabled;
+  updateHandModelPreview();
+});
+async function cacheRevoModel(preview, side, signal, state) {
+  const url = new URL(preview.model_root + '/' + preview.urdf.replace('{side}', side), location.href);
+  async function asset(url) {
+    const response = await fetch(url, {signal, priority:'low', cache:'force-cache'});
+    if (!response.ok) throw new Error('模型资源加载失败');
+    return response;
+  }
+  const xml = new DOMParser().parseFromString(await (await asset(url)).text(), 'application/xml');
+  const files = new Set(Array.from(xml.querySelectorAll('visual mesh[filename]'), m => m.getAttribute('filename')));
+  if (!files.size) throw new Error('未找到模型网格');
+  let count = 0;
+  for (const filename of files) {
+    const mesh = new URL(filename, url);
+    if (mesh.origin !== location.origin) throw new Error('模型路径无效');
+    state.textContent = '正在加载姿态预览 · ' + (++count) + ' / ' + files.size;
+    await (await asset(mesh)).arrayBuffer();
+  }
+}
 function updateHandModelPreview(device = selectedHandDevice(), positions = handPositions(device)) {
   const stage = $('#handPreviewStage');
   const state = $('#handPreviewState');
@@ -1644,12 +1673,128 @@ function updateHandModelPreview(device = selectedHandDevice(), positions = handP
     state.classList.remove('hidden');
     return;
   }
-  if (!handModelPreview) handModelPreview = new window.HandModelPreview(stage, state);
-  handModelPreview.setPose(side, positions, device.preview);
+  const modelButton = $('#loadPairModel');
+  const paired = selectedHandTransport(device)?.id === 'h2_pair';
+  modelButton.hidden = !paired;
+  modelButton.textContent = pairModelEnabled ? '关闭预览' : '加载三维模型';
+  if (paired && !pairModelEnabled) {
+    handPreviewLoad?.controller.abort();
+    handPreviewLoad = null;
+    state.classList.remove('hidden');
+    state.textContent = '双手反馈优先显示，按需加载三维姿态预览';
+    return;
+  }
+  const key = device.id + ':' + side;
+  if (handPreviewLoad?.key !== key) {
+    handPreviewLoad?.controller.abort();
+    const controller = new AbortController();
+    const job = {key, controller, ready:false, positions};
+    handPreviewLoad = job;
+    state.classList.remove('hidden');
+    state.textContent = '准备姿态预览';
+    const preload = device.id === 'brainco_revo2' && device.preview
+      ? cacheRevoModel(device.preview, side, controller.signal, state) : Promise.resolve();
+    preload.then(() => {
+      if (job !== handPreviewLoad) return;
+      if (!handModelPreview) handModelPreview = new window.HandModelPreview(stage, state);
+      if (handModelPreview.debugState().loaded && handModelPreview.side === side && handModelPreview.previewConfig.model_root === device.preview?.model_root) {
+        state.classList.add('hidden');
+      }
+      handModelPreview.setPose(side, job.positions, device.preview);
+      job.ready = true;
+    }).catch(() => {
+      if (job !== handPreviewLoad) return;
+      state.textContent = '姿态预览不可用，请检查网络或 WebGL';
+      handPreviewLoad = null;
+    });
+    return;
+  }
+  handPreviewLoad.positions = positions;
+  if (handPreviewLoad.ready) handModelPreview.setPose(side, positions, device.preview);
 }
 function handStatusForSide(live, side) {
   return live.hands?.[side] || {};
 }
+let pairPolling = false;
+function renderPairFeedback(live, visible) {
+  const panel = $('#pairFeedback');
+  const reconnect = live.partial && live.transport === 'h2_pair' && !live.networkError;
+  $('#pairConnect').hidden = !!live.connected && !reconnect;
+  $('#pairConnect').textContent = reconnect ? '重连离线手' : '连接 Revo 2 双手';
+  $('#pairConnect').disabled = !!appState.process?.running || !!appState.device?.config?.twist_switch_mode;
+  panel.hidden = !visible;
+  if (!visible) return;
+  const labels = ['拇指屈伸', '拇指侧摆', '食指', '中指', '无名指', '小指'];
+  $('#pairStatus').textContent = live.error || (live.connected
+    ? '只控制当前选中的手，切换时关闭实时发送'
+    : '点击下方“连接灵巧手”读取双手，连接时不会发送动作');
+  $('#pairRows').innerHTML = ['left', 'right'].map((side, i) => {
+    const hand = live.hands?.[side];
+    const ready = live.connected && handFeedbackReady(hand, 6);
+    const values = labels.map((label, index) => {
+      const v = ready ? (hand.positions[index] * 100).toFixed(1) : null;
+      return '<div><small>' + label + '</small><b>' + (v == null ? '—' : v + '%') +
+        '</b><meter min="0" max="100" value="' + (v || 0) + '"></meter></div>';
+    }).join('');
+    return '<div class="pair-line"><div><strong>' + handSideLabel(side) +
+      '</strong><span class="' + (ready ? 'pair-ok' : '') + '">' + (ready ? '在线' : '未连接') +
+      '</span><small>if0' + i + ' / ID ' + (126+i) + '</small></div>' + values + '</div>';
+  }).join('');
+}
+
+// Only patch measured values. Rebuilding sliders while dragging loses user targets.
+async function pollPair() {
+  const prev = appState.hand_debug?.status;
+  if (activeView !== 'handDebug' || document.hidden || pairPolling ||
+      !prev?.connected || prev.transport !== 'h2_pair') return;
+  pairPolling = true;
+  try {
+    const response = await fetch('/api/hand/feedback', {cache:'no-store', priority:'high', signal:AbortSignal.timeout(3000)});
+    if (!response.ok) throw new Error('读取失败');
+    const next = await response.json();
+    if (appState.hand_debug?.status !== prev || activeView !== 'handDebug') return;
+    appState.hand_debug.status = next;
+    if (prev.networkError || !next.connected || prev.connected_at !== next.connected_at ||
+        ['left','right'].some(s => prev.hands?.[s]?.online !== next.hands?.[s]?.online)) {
+      clearTimeout(handLiveTimer);
+      handDebugState.live = false;
+      handFeedbackSeedKey = '';
+      renderHandDebug();
+      return;
+    }
+    renderPairFeedback(next, true);
+    const hand = next.hands?.[$('#handSideSelect').value];
+    if (!handFeedbackReady(hand, 6)) return;
+    $$('#handJointPanel .hand-joint-row').forEach((row, i) => {
+      const percent = (hand.positions[i] * 100).toFixed(1) + '%';
+      row.querySelector('.hand-actual-value strong').textContent = percent;
+      row.querySelector('.hand-actual-track i').style.left = percent;
+    });
+  } catch {
+    if (appState.hand_debug?.status !== prev || activeView !== 'handDebug') return;
+    clearTimeout(handLiveTimer);
+    handDebugState.live = false;
+    const hands = Object.fromEntries(Object.keys(prev.hands).map(s => [s, {online:false}]));
+    appState.hand_debug.status = {...prev, hands, networkError:true, error:'网页请求超时，已暂停发送，正在重试'};
+    renderHandDebug();
+  } finally {
+    pairPolling = false;
+  }
+}
+setInterval(pollPair, 400);
+$('#pairConnect').addEventListener('click', async event => {
+  const status = appState.hand_debug?.status;
+  if (status?.connected && !(status.partial && status.transport === 'h2_pair')) return;
+  clearTimeout(handLiveTimer);
+  handDebugState.deviceId = 'brainco_revo2';
+  handDebugState.transportId = 'h2_pair';
+  handDebugState.live = false;
+  renderHandDebug();
+  if (selectedHandTransport()?.id !== 'h2_pair') return;
+  event.currentTarget.disabled = true;
+  await runHandDebugCommand('connect');
+});
+
 function handFeedbackReady(status, jointCount) {
   const positions = status?.positions;
   return status?.online !== false && Array.isArray(positions)
@@ -1783,6 +1928,7 @@ function renderHandDebug() {
   const transportSelect = $('#handTransportSelect');
   transportSelect.innerHTML = (device.transports || []).map(transport => `<option value="${escapeHtml(transport.id)}" ${transport.id === transportId ? 'selected' : ''}>${escapeHtml(transport.name)}</option>`).join('');
   renderHandConnectionFields(device, selectedHandTransport(device));
+  renderPairFeedback(live, transportSelect.value === 'h2_pair');
   const options = handConnectionOptions();
   const sides = live.connected ? Object.keys(live.hands || {}) : deriveHandSides(options);
   const onlineSide = sides.find(item => live.hands?.[item]?.online);
@@ -1810,7 +1956,7 @@ function renderHandDebug() {
   $('[data-action="hand-command"]').disabled = !controlReady;
   $('#handLiveToggle').disabled = !controlReady;
   if (live.connected && !controlReady) {
-    $('#handDebugBadge').textContent = `通道已连接 · ${handSideLabel(side)}无实时反馈`;
+    $('#handDebugBadge').textContent = live.networkError ? '网页正在重试' : `通道已连接 · ${handSideLabel(side)}无实时反馈`;
     $('#handDebugBadge').classList.remove('connected');
   }
   if (!controlReady && handDebugState.live) {
@@ -1845,11 +1991,17 @@ function renderHandDebug() {
   renderHandPoseLibrary(device);
   if (handPoseDeviceId !== device.id && !handPoseLoading) void loadHandPoses(device);
   const connected = Boolean(live.connected);
-  const selectedReady = handFeedbackReady(handStatus, device.joints?.length || 0);
+  const manual = !appState.process?.running && !health.active && !appState.device?.config?.twist_switch_mode;
+  const selectedReady = manual && handFeedbackReady(handStatus, device.joints?.length || 0);
+  if (!manual) {
+    clearTimeout(handLiveTimer);
+    handDebugState.live = false;
+    $('#handLiveToggle').checked = false;
+  }
   deviceSelect.disabled = connected;
   transportSelect.disabled = connected;
   $$('#handConnectionFields input, #handConnectionFields select').forEach(input => { input.disabled = connected; });
-  $('[data-action="hand-connect"]').disabled = connected;
+  $('[data-action="hand-connect"]').disabled = connected || !manual;
   $('[data-action="hand-disconnect"]').disabled = !connected;
   $('[data-action="hand-command"]').disabled = !connected || !selectedReady;
   $('[data-action="hand-stop"]').disabled = !connected;
@@ -1905,6 +2057,10 @@ function updateHandTransportSelection() {
   renderHandDebug();
 }
 async function runHandDebugCommand(command) {
+  if (command !== 'command') {
+    clearTimeout(handLiveTimer);
+    $('#handLiveToggle').checked = false;
+  }
   persistHandDebugState();
   const device = selectedHandDevice();
   const transport = selectedHandTransport(device);
@@ -2446,6 +2602,16 @@ async function refresh(silent = true, options = {}) {
 
 function setActiveView(view) {
   const target = workspaceViews.has(view) ? view : 'devices';
+  if (activeView === 'handDebug' && target !== 'handDebug') {
+    pairModelEnabled = false;
+    clearTimeout(handLiveTimer);
+    handDebugState.live = false;
+    $('#handLiveToggle').checked = false;
+    if (handPreviewLoad && !handPreviewLoad.ready) {
+      handPreviewLoad.controller.abort();
+      handPreviewLoad = null;
+    }
+  }
   activeView = target;
   localStorage.setItem('teleop.activeView', target);
   $$('.sidebar [data-view]').forEach(n => {
@@ -2969,6 +3135,11 @@ document.addEventListener('change', event => {
   if (event.target?.closest('#handDebugView')) {
     if (event.target?.id === 'handDeviceSelect') {
       updateHandDeviceSelection();
+    } else if (event.target?.id === 'handSideSelect') {
+      clearTimeout(handLiveTimer);
+      $('#handLiveToggle').checked = false;
+      persistHandDebugState();
+      renderHandDebug();
     } else if (event.target?.id === 'handTransportSelect') {
       updateHandTransportSelection();
     } else if (event.target?.matches('[data-hand-joint-value]')) {

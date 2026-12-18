@@ -8,6 +8,7 @@ uses the existing ZeroMQ IPC endpoints exposed by teleop_hand_and_arm.py.
 from __future__ import annotations
 
 import argparse
+import gzip
 import http.client
 import ipaddress
 import json
@@ -48,6 +49,7 @@ from teleop_web.training_prep import TrainingPrepError, TrainingPrepManager, tra
 from teleop_web.motor_telemetry import MotorTelemetry
 from teleop_web import camera_manager
 from teleop_web.scene import Scene, SceneUnavailable
+from teleop_web.inspection import Inspection
 from hand_web.core.models import ValidationError as HandValidationError
 from hand_web.core.twist_control import resolve_poses
 from hand_web.core.pose_store import PoseStore
@@ -1898,6 +1900,15 @@ class HandDebugService:
             except Exception:
                 self._twist_health = {'error': '机械手平台暂不可达，请检查 18089 服务'}
         devices = self.service.devices()
+        for device in devices["devices"]:
+            if device["id"] == "brainco_revo2":
+                device["transports"].insert(0, {
+                    "id": "h2_pair", "name": "H2 双手 / 双串口",
+                    "supports_duration": True, "connection_fields": [],
+                })
+                devices["defaults"] = {**devices["defaults"], device["id"]: {
+                    **devices["defaults"].get(device["id"], {}), "default_transport": "h2_pair",
+                }}
         status = self.service.status()
         return {
             "devices": devices.get("devices", []),
@@ -2006,6 +2017,7 @@ class TeleopManager:
         self._camera_cache_key: tuple[str, str] | None = None
         self._camera_cache_at = 0.0
         self.scene = Scene(DEFAULT_WEBRTC_SCHEME)
+        self.inspection = Inspection()
         self._camera_config_lock = threading.Lock()
         self._camera_service_restarting = False
         self._episode_progress_cache: dict[str, tuple[float, dict[str, Any]]] = {}
@@ -6109,6 +6121,7 @@ class TeleopManager:
             self.ipc.close()
         self.motor_debug.close()
         self.hand_debug.close()
+        self.inspection.close()
 
 
 class AppHandler(BaseHTTPRequestHandler):
@@ -6122,6 +6135,9 @@ class AppHandler(BaseHTTPRequestHandler):
         try:
             parsed = urlparse(self.path)
             path = parsed.path
+            if path in ("/api/inspection/acoustic", "/api/inspection/gimbal"):
+                self._scene_json(self.manager.inspection.request(path.rsplit("/", 1)[1]))
+                return
             if path == "/api/state":
                 self._json(self.manager.state())
                 return
@@ -6149,6 +6165,9 @@ class AppHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/cameras/status":
                 self._json(self.manager.camera_status())
+                return
+            if path == "/api/hand/feedback":
+                self._scene_json(self.manager.hand_debug.service.status())
                 return
             if path == "/api/hand/poses":
                 query = parse_qs(parsed.query)
@@ -6202,17 +6221,13 @@ class AppHandler(BaseHTTPRequestHandler):
                     self.send_error(HTTPStatus.NOT_FOUND)
                     return
                 content_type = mimetypes.guess_type(file_path.name)[0] or "application/octet-stream"
-                self.send_response(HTTPStatus.OK)
-                self.send_header("Content-Type", content_type)
-                self.send_header("Content-Length", str(len(body)))
-                self.send_header("Cache-Control", "no-store")
-                self.end_headers()
-                self.wfile.write(body)
+                self._static_asset(body, content_type, cache_model=path.startswith(tuple(HAND_MODEL_ROOTS)))
                 return
             filename = path.removeprefix("/")
             if filename not in {"index.html", "app.js", "styles.css", "device.css",
                                 "motor-telemetry.js", "motor-telemetry.css",
                                 "camera-manager.js", "camera-manager.css",
+                                "inspection.js", "inspection.css",
                                 "scene.js", "live-video.js", "h2.css"}:
                 self.send_error(HTTPStatus.NOT_FOUND)
                 return
@@ -6223,12 +6238,7 @@ class AppHandler(BaseHTTPRequestHandler):
             except OSError:
                 self.send_error(HTTPStatus.NOT_FOUND)
                 return
-            self.send_response(HTTPStatus.OK)
-            self.send_header("Content-Type", f"{content_types[file_path.suffix]}; charset=utf-8")
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(body)
+            self._static_asset(body, f"{content_types[file_path.suffix]}; charset=utf-8")
         except SceneUnavailable as exc:
             self._scene_json({"error": str(exc)}, HTTPStatus.SERVICE_UNAVAILABLE)
         except (ValidationError, HandValidationError) as exc:
@@ -6266,6 +6276,21 @@ class AppHandler(BaseHTTPRequestHandler):
         error: str | None = None
         try:
             payload = self._read_json()
+            if path in ("/api/inspection/acoustic", "/api/inspection/gimbal"):
+                origin = self.headers.get("Origin")
+                if (self.headers.get_content_type() != "application/json" or
+                        (origin and urlparse(origin).netloc != self.headers.get("Host"))):
+                    raise ValidationError("请从本机控制台提交 JSON 指令")
+                if payload.get("action") == "aim":
+                    process = self.manager.process
+                    if process is not None and process.poll() is None:
+                        raise ValidationError("请先退出遥操，再调整云台角度")
+                try:
+                    result = self.manager.inspection.request(path.rsplit("/", 1)[1], payload)
+                except (ValueError, OSError) as exc:
+                    raise ValidationError(str(exc)) from exc
+                self._scene_json(result)
+                return
             offer = re.fullmatch(r"/api/scene/([\w-]{1,80})/webrtc/offer", path, re.ASCII)
             if offer:
                 try:
@@ -6347,12 +6372,16 @@ class AppHandler(BaseHTTPRequestHandler):
             elif path == "/api/hand/twist-mode":
                 result = self.manager.set_twist_mode(payload)
             elif path == "/api/hand/connect":
+                if self.manager.process is not None and self.manager.process.poll() is None:
+                    raise ValidationError("请先退出遥操，再连接灵巧手进行调试")
                 if ((self.manager._load_store().get("device") or {}).get("config") or {}).get("twist_switch_mode"):
                     raise ValidationError("拧开关模式通过 18089 机械手平台控制；如需手动调试，请先关闭拧开关模式")
                 result = {"hand_debug": self.manager.hand_debug.connect(payload)}
             elif path == "/api/hand/disconnect":
                 result = {"hand_debug": self.manager.hand_debug.disconnect()}
             elif path == "/api/hand/command":
+                if self.manager.process is not None and self.manager.process.poll() is None:
+                    raise ValidationError("遥操运行时禁止手动下发姿态")
                 result = {"hand_debug": self.manager.hand_debug.command(payload)}
             elif path == "/api/hand/stop":
                 result = {"hand_debug": self.manager.hand_debug.stop()}
@@ -6430,6 +6459,25 @@ class AppHandler(BaseHTTPRequestHandler):
             raise ValidationError("请求格式不正确")
         return payload
 
+    def _static_asset(self, body: bytes, content_type: str, cache_model: bool = False) -> None:
+        # Limit contention between multi-MB hand meshes and feedback polling.
+        encodings = self.headers.get("Accept-Encoding", "").lower().split(",")
+        compress = len(body) > 2048 and any(token.strip() == "gzip" for token in encodings)
+        if compress:
+            body = gzip.compress(body, compresslevel=2)
+        try:
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "private, max-age=3600" if cache_model else "no-store")
+            self.send_header("Vary", "Accept-Encoding")
+            if compress:
+                self.send_header("Content-Encoding", "gzip")
+            self.end_headers()
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # Switching hands cancels outstanding mesh requests.
+
     def _scene_json(self, payload: Any, status: HTTPStatus = HTTPStatus.OK) -> None:
         # Switching views cancels inventory and signaling requests in flight.
         try:
@@ -6453,7 +6501,10 @@ class AppHandler(BaseHTTPRequestHandler):
 
     def _log_access(self, method: str, path: str, started: float, *, error: str | None = None) -> None:
         status = int(getattr(self, "_last_status", HTTPStatus.OK))
-        if method == "GET" and path in ("/api/state", "/api/motor/telemetry", "/api/scene/cameras") and status < 400 and not error:
+        if method == "GET" and path in (
+            "/api/state", "/api/motor/telemetry", "/api/scene/cameras",
+            "/api/inspection/acoustic", "/api/inspection/gimbal", "/api/hand/feedback",
+        ) and status < 400 and not error:
             return
         duration_ms = round((time.perf_counter() - started) * 1000, 1)
         level = "error" if status >= 500 else "warning" if status >= 400 else "access"
@@ -6516,6 +6567,9 @@ def main() -> None:
     )
     print(f"{PROJECT_NAME} 数采控制台: http://{args.host}:{args.port}")
     print(f"数据保存目录: {manager.dataset_root}")
+    # systemd sends SIGTERM. Run the existing finally block so USB exclusivity
+    # is released before the replacement process opens either serial port.
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

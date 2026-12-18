@@ -162,6 +162,11 @@ class HandControlService:
             if self._adapter is not None and self._device_id == device_id and self._transport == transport:
                 current_status = self._adapter.status()
                 if current_status.get("connected"):
+                    if transport == "h2_pair" and current_status.get("partial"):
+                        result = self._adapter.connect(transport, options)
+                        self._connected_at = time.time()
+                        self._log("info", "hand pair rechecked", sides=result["sides"])
+                        return {**result, "device_id": device_id, "transport": transport, "reused": True}
                     self._log(
                         "info",
                         "hand connection reused",

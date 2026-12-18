@@ -7,6 +7,7 @@ import argparse
 import json
 import mimetypes
 import os
+import signal
 import socket
 import ssl
 import sys
@@ -500,6 +501,8 @@ def main() -> None:
     print(f"灵巧手调试工具: {scheme}://{host}:{port}")
     print(f"操作日志: {logger.path_for_today()}")
     print("提示: 官方上位机、遥操与本工具不能同时控制同一只灵巧手。")
+    # Use the same serial cleanup on systemd stop as on Ctrl+C.
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

@@ -1,0 +1,71 @@
+#pairFeedback { margin-bottom:18px; padding:16px 21px; }
+#loadPairModel[hidden], #pairFeedback[hidden], #pairConnect[hidden], #inspectionView [hidden] {display:none!important}
+.pair-title, .ix-row { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; }
+.pair-title span, .pair-line small, .pair-line span {color:var(--muted);font-size:12px}
+.pair-line { display:grid;grid-template-columns:minmax(110px,1.4fr) repeat(6,minmax(60px,1fr)); gap:16px; align-items:center; margin-top:12px; padding:12px 14px;background:var(--panel-2);border-radius:10px; }
+.pair-line small,.pair-line meter { display:block; width:100%; }
+.pair-line span {margin-left:8px}
+.pair-line .pair-ok {color:var(--green)}
+.pair-line b {font-variant-numeric:tabular-nums}
+.pair-line meter {height:8px;accent-color:var(--blue)}
+.pair-line meter::-webkit-meter-optimum-value {background:var(--blue)}
+#inspectionView { --ix-pad:20px; max-width:1510px; margin:auto; }
+#inspectionView :is(input,select) {width:100%; min-width:0; height:38px; padding:6px 9px; color:var(--text); border:1px solid var(--control-border); border-radius:7px; background:white; font-variant-numeric:tabular-nums}
+#inspectionView button {min-height:37px;font-weight:550}
+#inspectionView button:disabled, #inspectionView fieldset:disabled {opacity:.54;cursor:not-allowed}
+.ix-tabs {display:flex;padding:4px;gap:3px;background:#eae8f1;border-radius:10px}
+.ix-tabs button {border:none;border-radius:7px;padding:7px 15px;color:var(--muted);background:none}
+.ix-tabs button[aria-pressed=true] {color:var(--accent-deep);background:white;box-shadow:0 2px 5px #30215612}
+.ix-layout {display:grid;grid-template-columns:minmax(0,1fr) minmax(320px,345px);gap:18px;align-items:start}
+.ix-block { min-width:0; background:white; border:1px solid var(--line);border-radius:14px;overflow:hidden;box-shadow:0 2px 5px #30215604}
+.ix-top,.ix-aside {padding:var(--ix-pad)}
+.ix-top strong, .ix-aside h2 {font-size:16px;color:var(--text); margin:0}
+.ix-badge {display:flex;align-items:center; gap:7px; font-size:13px; color:var(--muted)}
+.ix-badge::before {content:"";width:8px;height:8px;border-radius:50%;background:currentColor}
+.ix-badge.live {color:var(--green)}
+.ix-badge.warn {color:var(--amber)}
+.ix-screen {position:relative; margin:0 var(--ix-pad); aspect-ratio:16/10;max-height:54vh;background:#171c2b;display:flex;justify-content:center;align-items:center;border-radius:10px;overflow:hidden}
+.ix-screen>img {display:block;object-fit:contain;width:100%;height:100%}
+.ix-empty {position:absolute;inset:0;display:flex;align-items:center;justify-content:center;flex-direction:column;text-align:center; padding:14px; color:#ecedf8; background:radial-gradient(ellipse at center,#282940 0%,#171c2b 75%)}
+.ix-empty svg {width:66px;height:66px;color:#c5b7ea;margin-bottom:13px}
+.ix-empty span {color:#bcbdd0;font-size:13px;margin-top:6px;max-width:90%}
+.ix-facts {display:grid;grid-template-columns:repeat(4,1fr);margin:0;padding:var(--ix-pad);gap:10px}
+.ix-facts dt,.ix-aside label,.ix-top small,#inspectionView p,.ix-desc dt {color:var(--muted);font-size:13px}
+.ix-facts dd {margin:4px 0 0;font-size:17px;font-weight:650;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.ix-aside {display:grid;gap:15px}
+.ix-form {display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.ix-form label {display:grid;min-width:0;gap:5px}
+#inspectionView fieldset {display:grid;gap:12px;padding:0;border:0;margin:0;min-width:0}
+#inspectionView p {margin:0;line-height:1.65}
+.ix-desc {margin:0;display:grid;gap:10px}
+.ix-desc div {display:flex;justify-content:space-between;align-items:baseline;gap:9px}
+.ix-desc dd {margin:0;font-size:13px;font-weight:550;overflow-wrap:anywhere;text-align:right}
+.ix-split {border-top:1px solid var(--line);padding-top:15px}
+#inspectionView .ix-warning {color:#8c5214; background:#fff6e6;border-radius:8px; padding:10px 13px;overflow-wrap:anywhere}
+.ix-prpd {margin:0 var(--ix-pad) var(--ix-pad)}
+.ix-prpd canvas {margin-top:9px; width:100%;height:146px;display:block;background:#f9f9fc;border-radius:8px}
+.ix-prpd small,.ix-aside small {font-size:12px;color:var(--muted)}
+.ix-aside .ix-row button {flex:1}
+.ix-output {margin:0 var(--ix-pad) var(--ix-pad);display:flex;justify-content:space-between;gap:12px;align-items:center;flex-wrap:wrap}
+@media(max-width:1050px) { .ix-layout{grid-template-columns:1fr}.pair-line{grid-template-columns:repeat(3,1fr)}.pair-line>div:first-child{grid-column:1/-1}.pair-line small{display:inline;margin-right:6px}.pair-line>div:first-child small{margin-left:14px} }
+@media(max-width:640px) { #inspectionView{--ix-pad:13px}.ix-tabs{width:100%}.ix-tabs button{flex:1;padding:6px}.ix-facts{grid-template-columns:1fr 1fr}.ix-screen{min-height:210px}.ix-empty svg{height:42px}.pair-title{align-items:start;flex-direction:column}.pair-line{gap:9px} }
+
+/* Keep the selected hand, live toggle and stop action within the work area. */
+#handDebugView .hand-console-main {container-type:inline-size;grid-template-columns:minmax(0,1fr)}
+#handDebugView .hand-control-grid {grid-template-columns:minmax(0,1.65fr) minmax(315px,1fr)}
+#handDebugView .hand-joint-row {grid-template-columns:minmax(84px,.8fr) minmax(95px,1.55fr) 72px 58px}
+#handDebugView .hand-control-toolbar, #handDebugView .hand-command-bar {flex-wrap:wrap}
+#handDebugView .hand-preview-panel .training-panel-head {flex-wrap:wrap;row-gap:6px}
+#pairStatus {overflow-wrap:anywhere;min-width:0}
+@container (max-width: 865px) {
+  #handDebugView .hand-control-grid {grid-template-columns:minmax(0,1fr)}
+  #handDebugView .hand-preview-column {grid-template-columns:minmax(0,1fr)}
+}
+@container (max-width: 510px) {
+  #handDebugView .hand-joint-panel {grid-auto-rows:auto}
+  #handDebugView .hand-joint-row {grid-template-columns:minmax(0,1fr) 68px 55px}
+  #handDebugView .hand-slider-stack {grid-column:1/-1;grid-row:2}
+}
+@media (max-width: 900px) {
+  #handDebugView .hand-console-layout, #handDebugView .hand-console-sidebar {grid-template-columns:minmax(0,1fr)}
+}
